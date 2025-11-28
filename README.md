@@ -1,0 +1,78 @@
+# Kybergo
+
+**Kybergo** is a portable, post-quantum secure tunnel written in Go. It establishes a secure network tunnel between a client (e.g., macOS) and a server (e.g., Linux VPS) using a hybrid key exchange mechanism that combines classical elliptic curve cryptography with post-quantum lattice-based cryptography.
+
+## Features
+
+*   **Hybrid Post-Quantum Security**: Uses `X25519` (Elliptic Curve) + `ML-KEM-768` (Lattice-based PQC) for key exchange. This provides "Harvest Now, Decrypt Later" protection.
+*   **Authenticated Encryption**: Uses `AES-256-GCM` for high-performance encryption and integrity.
+*   **Secure Transport**: Custom UDP-based protocol with 1-RTT handshake.
+*   **Network Interface**: Uses TUN interfaces (`tun0`, `tun1`, etc.) for transparent network layer routing.
+*   **Multi-Client Support**: The server can handle multiple concurrent clients, routing traffic based on Virtual IPs.
+*   **Cross-Platform**: Supports macOS and Linux.
+
+## Installation
+
+### Prerequisites
+*   Go 1.21+
+
+### Build
+```bash
+git clone https://github.com/coda/kybergo.git
+cd kybergo
+go build -o kybergo cmd/kybergo/*.go
+```
+
+## Usage
+
+Kybergo requires `sudo` privileges to create and manage TUN interfaces.
+
+### Server (Linux/macOS)
+Start the server to listen for incoming connections.
+
+```bash
+sudo ./kybergo server --listen 0.0.0.0:9000 --tun tun1 --cidr 10.0.0.1/24
+```
+
+### Client (macOS/Linux)
+Connect a client to the server.
+
+```bash
+sudo ./kybergo client --server <SERVER_IP>:9000 --tun tun0 --cidr 10.0.0.2/24
+```
+
+### Configuration
+You can configure Kybergo via CLI flags, environment variables, or a config file (YAML/JSON).
+
+**Example `config.yaml`:**
+```yaml
+server:
+  listen: "0.0.0.0:9000"
+  tun: "tun1"
+  cidr: "10.0.0.1/24"
+
+client:
+  server: "1.2.3.4:9000"
+  tun: "tun0"
+  cidr: "10.0.0.2/24"
+```
+
+Run with config:
+```bash
+sudo ./kybergo server --config config.yaml
+```
+
+## Testing Connectivity
+To test the tunnel between a local machine and a VPS:
+
+1.  **Server**: Ensure UDP port 9000 is open and IP forwarding/NAT is enabled on the VPS.
+2.  **Client**: Connect to the VPS IP.
+3.  **Verify**: Ping the server's virtual IP from the client.
+    ```bash
+    ping 10.0.0.1
+    ```
+
+For detailed VPS deployment instructions, see [test-vps.md](test-vps.md).
+
+## License
+MIT
