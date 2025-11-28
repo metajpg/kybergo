@@ -64,6 +64,26 @@ func (rm *RouteManager) Cleanup() {
 	if err := deleteRoute(rm.ServerIP); err != nil {
 		log.Printf("Error deleting server route: %v", err)
 	}
+
+	// 3. Delete IPv6 default route (if added)
+	// We blindly try to delete it, ignoring errors if it wasn't added.
+	deleteDefaultRouteIPv6(rm.TunName)
+}
+
+func (rm *RouteManager) SetupIPv6() error {
+	// For IPv6, we usually just add the default route ::/0 via the tunnel.
+	// Unlike IPv4, we might not need to worry about the server IP if we are connecting via IPv4.
+	// If connecting via IPv6, we would need to add a specific route to the server's IPv6 address.
+	// For now, let's assume we connect via IPv4, so we can just route all IPv6 traffic.
+
+	// If ServerIP is IPv6, we should add a specific route for it via the current gateway.
+	if rm.ServerIP.To4() == nil {
+		// Server is IPv6. We need to find the IPv6 gateway.
+		// This is getting complicated. For now, let's assume IPv4 transport.
+		log.Printf("Warning: IPv6 transport not fully supported for redirect-gateway yet. Assuming IPv4 transport.")
+	}
+
+	return addDefaultRouteIPv6(rm.TunName)
 }
 
 // --- OS Specific Helpers ---
@@ -187,5 +207,24 @@ func deleteSpecificDefaultRoutes(tunName string) {
 	} else if runtime.GOOS == "linux" {
 		exec.Command("ip", "route", "del", "0.0.0.0/1").Run()
 		exec.Command("ip", "route", "del", "128.0.0.0/1").Run()
+	}
+}
+
+func addDefaultRouteIPv6(tunName string) error {
+	if runtime.GOOS == "darwin" {
+		// route add -inet6 default -interface utunX
+		return exec.Command("route", "add", "-inet6", "default", "-interface", tunName).Run()
+	} else if runtime.GOOS == "linux" {
+		// ip -6 route add default dev tunX
+		return exec.Command("ip", "-6", "route", "add", "default", "dev", tunName).Run()
+	}
+	return fmt.Errorf("unsupported OS")
+}
+
+func deleteDefaultRouteIPv6(tunName string) {
+	if runtime.GOOS == "darwin" {
+		exec.Command("route", "delete", "-inet6", "default").Run()
+	} else if runtime.GOOS == "linux" {
+		exec.Command("ip", "-6", "route", "del", "default").Run()
 	}
 }

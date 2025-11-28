@@ -18,7 +18,8 @@ var (
 	serverListenAddr string
 	serverTunName    string
 	serverTunCIDR    string
-	serverPSK        string // Added serverPSK
+	serverTunCIDR6   string // Added IPv6 CIDR
+	serverPSK        string
 )
 
 var serverCmd = &cobra.Command{
@@ -30,13 +31,15 @@ var serverCmd = &cobra.Command{
 func init() {
 	serverCmd.Flags().StringVarP(&serverListenAddr, "listen", "l", "0.0.0.0:9000", "Listen address")
 	serverCmd.Flags().StringVarP(&serverTunName, "tun", "t", "tun1", "TUN interface name")
-	serverCmd.Flags().StringVarP(&serverTunCIDR, "cidr", "c", "10.0.0.1/24", "TUN interface CIDR")
-	serverCmd.Flags().StringVar(&serverPSK, "psk", "", "Pre-Shared Key (hex encoded)") // Added PSK flag
+	serverCmd.Flags().StringVarP(&serverTunCIDR, "cidr", "c", "10.0.0.1/24", "TUN interface CIDR (IPv4)")
+	serverCmd.Flags().StringVar(&serverTunCIDR6, "cidr6", "", "TUN interface CIDR (IPv6) e.g. fd00::1/64") // Added IPv6 flag
+	serverCmd.Flags().StringVar(&serverPSK, "psk", "", "Pre-Shared Key (hex encoded)")
 
 	viper.BindPFlag("server.listen", serverCmd.Flags().Lookup("listen"))
 	viper.BindPFlag("server.tun", serverCmd.Flags().Lookup("tun"))
 	viper.BindPFlag("server.cidr", serverCmd.Flags().Lookup("cidr"))
-	viper.BindPFlag("server.psk", serverCmd.Flags().Lookup("psk")) // Bind PSK flag
+	viper.BindPFlag("server.cidr6", serverCmd.Flags().Lookup("cidr6")) // Bind IPv6 flag
+	viper.BindPFlag("server.psk", serverCmd.Flags().Lookup("psk"))
 
 	rootCmd.AddCommand(serverCmd)
 }
@@ -75,7 +78,8 @@ func runServer(cmd *cobra.Command, args []string) {
 	listenAddr := viper.GetString("server.listen")
 	tunName := viper.GetString("server.tun")
 	tunCIDR := viper.GetString("server.cidr")
-	pskHex := viper.GetString("server.psk") // Get PSK hex string
+	tunCIDR6 := viper.GetString("server.cidr6") // Get IPv6 CIDR
+	pskHex := viper.GetString("server.psk")
 
 	var psk []byte
 	if pskHex != "" {
@@ -92,12 +96,12 @@ func runServer(cmd *cobra.Command, args []string) {
 	log.Printf("Starting server listening on %s...", listenAddr)
 
 	// 1. Setup TUN Interface
-	tun, err := tunnel.NewTUN(tunName, tunCIDR)
+	tun, err := tunnel.NewTUN(tunName, tunCIDR, tunCIDR6) // Pass IPv6 CIDR
 	if err != nil {
 		log.Fatalf("Failed to create TUN interface: %v", err)
 	}
 	defer tun.Close()
-	log.Printf("TUN interface %s created with %s", tunName, tunCIDR)
+	log.Printf("TUN interface %s created with %s (IPv4) and %s (IPv6)", tunName, tunCIDR, tunCIDR6)
 
 	// 2. Listen on UDP
 	laddr, err := net.ResolveUDPAddr("udp", listenAddr)
@@ -170,18 +174,31 @@ func runServer(cmd *cobra.Command, args []string) {
 
 			packet := buf[:n]
 
-			// Parse IPv4 Destination Address
-			// IPv4 Header: Version(4 bits) + IHL(4 bits) ... DestIP starts at byte 16
-			if len(packet) < 20 {
-				continue // Too short for IPv4 header
+			// Parse Destination Address
+			var destIP net.IP
+
+			if len(packet) < 1 {
+				continue
 			}
 
 			version := packet[0] >> 4
-			if version != 4 {
-				continue // Only IPv4 supported for now
-			}
 
-			destIP := net.IP(packet[16:20])
+			if version == 4 {
+				// IPv4 Header: Version(4 bits) + IHL(4 bits) ... DestIP starts at byte 16
+				if len(packet) < 20 {
+					continue // Too short for IPv4 header
+				}
+				destIP = net.IP(packet[16:20])
+			} else if version == 6 {
+				// IPv6 Header: ... DestIP starts at byte 24 (Source is 8-24, Dest is 24-40)
+				if len(packet) < 40 {
+					continue // Too short for IPv6 header
+				}
+				destIP = net.IP(packet[24:40])
+			} else {
+				// Unknown version
+				continue
+			}
 
 			session := sm.GetSessionByIP(destIP)
 			if session == nil {
@@ -206,7 +223,7 @@ func runServer(cmd *cobra.Command, args []string) {
 	log.Fatal(<-errChan)
 }
 
-func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *SessionManager, psk []byte) { // Updated signature
+func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *SessionManager, psk []byte) {
 	clientHello, err := protocol.ParseClientHello(packet)
 	if err != nil {
 		log.Printf("Failed to parse ClientHello from %s: %v", raddr, err)
@@ -241,7 +258,7 @@ func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *Sessi
 	}
 
 	// Derive Keys
-	clientKey, serverKey, err := crypto.DeriveKeys(sharedSecret, psk) // Pass psk to DeriveKeys
+	clientKey, serverKey, err := crypto.DeriveKeys(sharedSecret, psk)
 	if err != nil {
 		log.Printf("Key derivation failed for %s: %v", raddr, err)
 		return
@@ -254,5 +271,6 @@ func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *Sessi
 		return
 	}
 
+	// Store session mapped to the VirtualIP (v4 or v6)
 	sm.AddSession(clientHello.VirtualIP, session)
 }

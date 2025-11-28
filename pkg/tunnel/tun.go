@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"fmt"
+	"log"
 	"net"
 	"os/exec"
 	"runtime"
@@ -16,8 +17,8 @@ type Interface struct {
 }
 
 // NewTUN creates a new TUN interface with the given name and IP address/CIDR.
-// Example: name="tun0", cidr="10.0.0.1/24"
-func NewTUN(name string, cidr string) (*Interface, error) {
+// cidr is IPv4, cidr6 is IPv6 (optional).
+func NewTUN(name string, cidr string, cidr6 string) (*Interface, error) {
 	config := water.Config{
 		DeviceType: water.TUN,
 	}
@@ -33,7 +34,7 @@ func NewTUN(name string, cidr string) (*Interface, error) {
 		Name: ifce.Name(),
 	}
 
-	if err := tun.configure(cidr); err != nil {
+	if err := tun.configure(cidr, cidr6); err != nil {
 		ifce.Close()
 		return nil, err
 	}
@@ -57,10 +58,11 @@ func (t *Interface) Close() error {
 }
 
 // configure sets the IP address and brings the interface up.
-func (t *Interface) configure(cidr string) error {
+func (t *Interface) configure(cidr string, cidr6 string) error {
+	// 1. Configure IPv4
 	ip, ipNet, err := net.ParseCIDR(cidr)
 	if err != nil {
-		return fmt.Errorf("invalid CIDR: %w", err)
+		return fmt.Errorf("invalid IPv4 CIDR: %w", err)
 	}
 
 	if runtime.GOOS == "darwin" {
@@ -72,7 +74,7 @@ func (t *Interface) configure(cidr string) error {
 		// For now, just setting the address.
 		cmd := exec.Command("ifconfig", t.Name, ip.String(), ip.String(), "up")
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("failed to configure TUN on macOS: %v, output: %s", err, out)
+			return fmt.Errorf("failed to configure IPv4 on macOS: %v, output: %s", err, out)
 		}
 
 		// Add route for the network
@@ -81,7 +83,26 @@ func (t *Interface) configure(cidr string) error {
 		cmdRoute := exec.Command("route", "add", "-net", network, "-interface", t.Name)
 		if out, err := cmdRoute.CombinedOutput(); err != nil {
 			// Ignore error if route exists?
-			fmt.Printf("Warning: failed to add route: %v, output: %s\n", err, out)
+			fmt.Printf("Warning: failed to add IPv4 route: %v, output: %s\n", err, out)
+		}
+
+		// 2. Configure IPv6 (if provided)
+		if cidr6 != "" {
+			ip6, _, err := net.ParseCIDR(cidr6)
+			if err != nil {
+				return fmt.Errorf("invalid IPv6 CIDR: %w", err)
+			}
+			// macOS: ifconfig utunX inet6 add <addr>/<prefix>
+			cmd6 := exec.Command("ifconfig", t.Name, "inet6", "add", cidr6)
+			if out, err := cmd6.CombinedOutput(); err != nil {
+				return fmt.Errorf("failed to configure IPv6 on macOS: %v, output: %s", err, out)
+			}
+			// macOS needs explicit route for IPv6 sometimes? usually adding address adds route.
+			// But since it's P2P, we might need to be careful.
+			// For now, assume adding address handles local subnet route.
+
+			// Also ensure interface is up (already done above)
+			log.Printf("Configured IPv6: %s (%s)", cidr6, ip6)
 		}
 
 	} else if runtime.GOOS == "linux" {
@@ -89,7 +110,16 @@ func (t *Interface) configure(cidr string) error {
 		//        ip link set dev tun0 up
 		cmdAddr := exec.Command("ip", "addr", "add", cidr, "dev", t.Name)
 		if out, err := cmdAddr.CombinedOutput(); err != nil {
-			return fmt.Errorf("failed to add IP on Linux: %v, output: %s", err, out)
+			return fmt.Errorf("failed to add IPv4 on Linux: %v, output: %s", err, out)
+		}
+
+		// 2. Configure IPv6 (if provided)
+		if cidr6 != "" {
+			// Linux: ip -6 addr add <addr>/<prefix> dev tun0
+			cmdAddr6 := exec.Command("ip", "-6", "addr", "add", cidr6, "dev", t.Name)
+			if out, err := cmdAddr6.CombinedOutput(); err != nil {
+				return fmt.Errorf("failed to add IPv6 on Linux: %v, output: %s", err, out)
+			}
 		}
 
 		cmdLink := exec.Command("ip", "link", "set", "dev", t.Name, "up")
