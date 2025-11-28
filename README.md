@@ -38,7 +38,8 @@ sudo ./kybergo server --listen 0.0.0.0:9000 --tun tun1 --cidr 10.0.0.1/24
 Connect a client to the server.
 
 ```bash
-sudo ./kybergo client --server <SERVER_IP>:9000 --tun tun0 --cidr 10.0.0.2/24
+# Note: On macOS, use 'utunX' (e.g., utun0). On Linux, use 'tunX'.
+sudo ./kybergo client --server <SERVER_IP>:9000 --tun utun0 --cidr 10.0.0.2/24
 ```
 
 ### Configuration
