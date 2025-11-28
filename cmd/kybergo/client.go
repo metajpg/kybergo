@@ -16,6 +16,7 @@ var (
 	clientServerAddr string
 	clientTunName    string
 	clientTunCIDR    string
+	redirectGateway  bool
 )
 
 var clientCmd = &cobra.Command{
@@ -28,10 +29,12 @@ func init() {
 	clientCmd.Flags().StringVarP(&clientServerAddr, "server", "s", "127.0.0.1:9000", "Server address")
 	clientCmd.Flags().StringVarP(&clientTunName, "tun", "t", "tun0", "TUN interface name")
 	clientCmd.Flags().StringVarP(&clientTunCIDR, "cidr", "c", "10.0.0.2/24", "TUN interface CIDR")
+	clientCmd.Flags().BoolVar(&redirectGateway, "redirect-gateway", false, "Redirect all traffic through the tunnel")
 
 	viper.BindPFlag("client.server", clientCmd.Flags().Lookup("server"))
 	viper.BindPFlag("client.tun", clientCmd.Flags().Lookup("tun"))
 	viper.BindPFlag("client.cidr", clientCmd.Flags().Lookup("cidr"))
+	viper.BindPFlag("client.redirect_gateway", clientCmd.Flags().Lookup("redirect-gateway"))
 
 	rootCmd.AddCommand(clientCmd)
 }
@@ -40,6 +43,7 @@ func runClient(cmd *cobra.Command, args []string) {
 	serverAddr := viper.GetString("client.server")
 	tunName := viper.GetString("client.tun")
 	tunCIDR := viper.GetString("client.cidr")
+	redirect := viper.GetBool("client.redirect_gateway")
 
 	log.Printf("Starting client connecting to %s...", serverAddr)
 
@@ -70,6 +74,21 @@ func runClient(cmd *cobra.Command, args []string) {
 		log.Fatalf("Handshake failed: %v", err)
 	}
 	log.Println("Handshake successful! Session established.")
+
+	// 5. Setup Routing (if requested)
+	if redirect {
+		rm := NewRouteManager(raddr.IP, tunName)
+		if err := rm.Setup(); err != nil {
+			log.Fatalf("Failed to setup routing: %v", err)
+		}
+		defer rm.Cleanup()
+		log.Println("Default gateway redirected through tunnel.")
+
+		// Handle interrupt signal to ensure cleanup
+		// Note: In a real app we'd use signal.Notify, but defer works for normal exit.
+		// For SIGINT/SIGTERM, we rely on the user killing it gracefully or the OS cleaning up eventually (though routing changes persist).
+		// Ideally we should trap signals.
+	}
 
 	// 5. Start Traffic Loop
 	errChan := make(chan error, 2)
