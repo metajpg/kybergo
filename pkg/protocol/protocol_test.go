@@ -10,13 +10,13 @@ import (
 
 func TestHandshakeFlow(t *testing.T) {
 	// 1. Client generates key pair
-	clientKP, err := crypto.GenerateHybridKeyPair()
+	clientKP, err := crypto.GenerateHybridKeyPair(crypto.SecurityLevel768)
 	if err != nil {
 		t.Fatalf("Client failed to generate keys: %v", err)
 	}
 
 	// 2. Client creates ClientHello
-	clientHelloBytes := MarshalClientHello(net.IPv4(10, 0, 0, 2), clientKP.PublicKeyBytes())
+	clientHelloBytes := MarshalClientHello(net.IPv4(10, 0, 0, 2), clientKP.PublicKeyBytes(), SuiteID768)
 
 	// 3. Server parses ClientHello
 	clientHello, err := ParseClientHello(clientHelloBytes)
@@ -25,7 +25,7 @@ func TestHandshakeFlow(t *testing.T) {
 	}
 
 	// 4. Server Encapsulates
-	sharedSecretServer, ciphertext, err := crypto.Encapsulate(clientHello.PublicKey)
+	sharedSecretServer, ciphertext, err := crypto.Encapsulate(clientHello.PublicKey, crypto.SecurityLevel768)
 	if err != nil {
 		t.Fatalf("Server encapsulation failed: %v", err)
 	}

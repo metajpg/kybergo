@@ -6,27 +6,26 @@ import (
 )
 
 func TestHybridKeyExchange(t *testing.T) {
-	// 1. Server generates long-term identity key
-	serverKey, err := GenerateHybridKeyPair()
+	// 1. Generate Key Pair
+	kp, err := GenerateHybridKeyPair(SecurityLevel768)
 	if err != nil {
-		t.Fatalf("Failed to generate server key: %v", err)
+		t.Fatalf("Failed to generate key pair: %v", err)
 	}
 
-	// 2. Client encapsulates shared secret using Server's public key
-	serverPubBytes := serverKey.PublicKeyBytes()
-	clientSecret, ciphertext, err := Encapsulate(serverPubBytes)
+	// 2. Encapsulate
+	sharedSecretServer, ciphertext, err := Encapsulate(kp.PublicKeyBytes(), SecurityLevel768)
 	if err != nil {
 		t.Fatalf("Encapsulation failed: %v", err)
 	}
 
 	// 3. Server decapsulates shared secret
-	serverSecret, err := Decapsulate(serverKey, ciphertext)
+	serverSecret, err := Decapsulate(kp, ciphertext)
 	if err != nil {
 		t.Fatalf("Decapsulation failed: %v", err)
 	}
 
-	// 4. Verify secrets match
-	if !bytes.Equal(clientSecret, serverSecret) {
+	// 4. Verify Shared Secrets match
+	if !bytes.Equal(sharedSecretServer, serverSecret) {
 		t.Fatal("Shared secrets do not match")
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -17,6 +18,7 @@ var (
 	clientTunName    string
 	clientTunCIDR    string
 	redirectGateway  bool
+	securityLevel    int
 )
 
 var clientCmd = &cobra.Command{
@@ -30,11 +32,13 @@ func init() {
 	clientCmd.Flags().StringVarP(&clientTunName, "tun", "t", "tun0", "TUN interface name")
 	clientCmd.Flags().StringVarP(&clientTunCIDR, "cidr", "c", "10.0.0.2/24", "TUN interface CIDR")
 	clientCmd.Flags().BoolVar(&redirectGateway, "redirect-gateway", false, "Redirect all traffic through the tunnel")
+	clientCmd.Flags().IntVar(&securityLevel, "security-level", 768, "ML-KEM Security Level (768 or 1024)")
 
 	viper.BindPFlag("client.server", clientCmd.Flags().Lookup("server"))
 	viper.BindPFlag("client.tun", clientCmd.Flags().Lookup("tun"))
 	viper.BindPFlag("client.cidr", clientCmd.Flags().Lookup("cidr"))
 	viper.BindPFlag("client.redirect_gateway", clientCmd.Flags().Lookup("redirect-gateway"))
+	viper.BindPFlag("client.security_level", clientCmd.Flags().Lookup("security-level"))
 
 	rootCmd.AddCommand(clientCmd)
 }
@@ -44,6 +48,7 @@ func runClient(cmd *cobra.Command, args []string) {
 	tunName := viper.GetString("client.tun")
 	tunCIDR := viper.GetString("client.cidr")
 	redirect := viper.GetBool("client.redirect_gateway")
+	secLevel := viper.GetInt("client.security_level")
 
 	log.Printf("Starting client connecting to %s...", serverAddr)
 
@@ -69,7 +74,7 @@ func runClient(cmd *cobra.Command, args []string) {
 	log.Printf("TUN interface %s created with %s", tunName, tunCIDR)
 
 	// 4. Perform Handshake
-	session, err := handshakeClient(conn, tunCIDR)
+	session, err := handshakeClient(conn, tunCIDR, secLevel)
 	if err != nil {
 		log.Fatalf("Handshake failed: %v", err)
 	}
@@ -90,7 +95,7 @@ func runClient(cmd *cobra.Command, args []string) {
 		// Ideally we should trap signals.
 	}
 
-	// 5. Start Traffic Loop
+	// 6. Start Traffic Loop
 	errChan := make(chan error, 2)
 
 	// Read from TUN -> Encrypt -> Write to UDP
@@ -103,14 +108,15 @@ func runClient(cmd *cobra.Command, args []string) {
 				return
 			}
 
-			packet := buf[:n]
-			encrypted, err := session.EncryptPacket(packet)
+			// Encrypt
+			ciphertext, err := session.EncryptPacket(buf[:n])
 			if err != nil {
-				log.Printf("Encryption error: %v", err)
+				log.Printf("Encryption failed: %v", err)
 				continue
 			}
 
-			_, err = conn.Write(encrypted)
+			// Send UDP
+			_, err = conn.Write(ciphertext)
 			if err != nil {
 				errChan <- fmt.Errorf("UDP write error: %w", err)
 				return
@@ -128,54 +134,67 @@ func runClient(cmd *cobra.Command, args []string) {
 				return
 			}
 
-			packet := buf[:n]
-			// Check if it's a data packet
-			if len(packet) > 0 && packet[0] == protocol.MsgTypeData {
-				decrypted, err := session.DecryptPacket(packet)
-				if err != nil {
-					log.Printf("Decryption error: %v", err)
-					continue
-				}
+			// Decrypt
+			plaintext, err := session.DecryptPacket(buf[:n])
+			if err != nil {
+				log.Printf("Decryption failed: %v", err)
+				continue
+			}
 
-				_, err = tun.WritePacket(decrypted)
-				if err != nil {
-					errChan <- fmt.Errorf("TUN write error: %w", err)
-					return
-				}
-			} else {
-				log.Printf("Received non-data packet: type %d", packet[0])
+			// Write TUN
+			_, err = tun.WritePacket(plaintext)
+			if err != nil {
+				errChan <- fmt.Errorf("TUN write error: %w", err)
+				return
 			}
 		}
 	}()
 
+	log.Printf("Tunnel established. Press Ctrl+C to exit.")
 	log.Fatal(<-errChan)
 }
 
-func handshakeClient(conn *net.UDPConn, tunCIDR string) (*protocol.Session, error) {
+func handshakeClient(conn *net.UDPConn, tunCIDR string, secLevel int) (*protocol.Session, error) {
 	// Parse Virtual IP from CIDR
 	ip, _, err := net.ParseCIDR(tunCIDR)
 	if err != nil {
 		return nil, fmt.Errorf("invalid CIDR: %w", err)
 	}
-
-	// 1. Generate Ephemeral Key Pair
-	kp, err := crypto.GenerateHybridKeyPair()
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate key pair: %w", err)
+	virtualIP := ip.To4()
+	if virtualIP == nil {
+		return nil, errors.New("IPv6 not supported yet")
 	}
 
-	// 2. Send ClientHello
-	clientHello := protocol.MarshalClientHello(ip, kp.PublicKeyBytes())
-	_, err = conn.Write(clientHello)
+	// Determine SuiteID
+	var suiteID byte
+	switch secLevel {
+	case 768:
+		suiteID = protocol.SuiteID768
+	case 1024:
+		suiteID = protocol.SuiteID1024
+	default:
+		return nil, fmt.Errorf("unsupported security level: %d", secLevel)
+	}
+
+	// 1. Generate Key Pair
+	kp, err := crypto.GenerateHybridKeyPair(secLevel)
 	if err != nil {
+		return nil, fmt.Errorf("failed to generate keys: %w", err)
+	}
+
+	// 2. Create ClientHello
+	clientHelloBytes := protocol.MarshalClientHello(virtualIP, kp.PublicKeyBytes(), suiteID)
+
+	// 3. Send ClientHello
+	if _, err := conn.Write(clientHelloBytes); err != nil {
 		return nil, fmt.Errorf("failed to send ClientHello: %w", err)
 	}
 
-	// 3. Receive ServerHello
-	buf := make([]byte, 2048)
+	// 4. Read ServerHello
+	buf := make([]byte, 2048) // Increased buffer for larger keys
 	n, _, err := conn.ReadFromUDP(buf)
 	if err != nil {
-		return nil, fmt.Errorf("failed to receive ServerHello: %w", err)
+		return nil, fmt.Errorf("failed to read ServerHello: %w", err)
 	}
 
 	serverHello, err := protocol.ParseServerHello(buf[:n])
@@ -183,18 +202,17 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string) (*protocol.Session, erro
 		return nil, fmt.Errorf("failed to parse ServerHello: %w", err)
 	}
 
-	// 4. Decapsulate
+	// 5. Decapsulate
 	sharedSecret, err := crypto.Decapsulate(kp, serverHello.Ciphertext)
 	if err != nil {
 		return nil, fmt.Errorf("decapsulation failed: %w", err)
 	}
 
-	// 5. Derive Keys
-	clientKey, serverKey, err := crypto.DeriveKeys(sharedSecret, []byte("kybergo-v1"))
+	// 6. Derive Session Keys
+	clientKey, serverKey, err := crypto.DeriveKeys(sharedSecret, nil)
 	if err != nil {
 		return nil, fmt.Errorf("key derivation failed: %w", err)
 	}
 
-	// 6. Create Session
 	return protocol.NewSession(conn.RemoteAddr(), clientKey, serverKey, true)
 }

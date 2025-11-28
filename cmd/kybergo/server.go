@@ -196,8 +196,20 @@ func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *Sessi
 		return
 	}
 
+	// Determine Security Level from SuiteID
+	var level int
+	switch clientHello.SuiteID {
+	case protocol.SuiteID768:
+		level = crypto.SecurityLevel768
+	case protocol.SuiteID1024:
+		level = crypto.SecurityLevel1024
+	default:
+		log.Printf("Unsupported SuiteID %d from %s", clientHello.SuiteID, raddr)
+		return
+	}
+
 	// Encapsulate
-	sharedSecret, ciphertext, err := crypto.Encapsulate(clientHello.PublicKey)
+	sharedSecret, ciphertext, err := crypto.Encapsulate(clientHello.PublicKey, level)
 	if err != nil {
 		log.Printf("Encapsulation failed for %s: %v", raddr, err)
 		return
@@ -212,7 +224,7 @@ func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *Sessi
 	}
 
 	// Derive Keys
-	clientKey, serverKey, err := crypto.DeriveKeys(sharedSecret, []byte("kybergo-v1"))
+	clientKey, serverKey, err := crypto.DeriveKeys(sharedSecret, nil)
 	if err != nil {
 		log.Printf("Key derivation failed for %s: %v", raddr, err)
 		return

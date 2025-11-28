@@ -10,6 +10,9 @@ const (
 	MsgTypeClientHello = 0x01
 	MsgTypeServerHello = 0x02
 	MsgTypeData        = 0x03
+
+	SuiteID768  = 0x01
+	SuiteID1024 = 0x02
 )
 
 // PacketHeader is the common header for all packets.
@@ -19,8 +22,10 @@ type PacketHeader struct {
 
 // ClientHello represents the initial handshake message from the client.
 type ClientHello struct {
+	Type      byte
+	SuiteID   byte
 	VirtualIP net.IP // 4 bytes for IPv4
-	PublicKey []byte // X25519 (32) + ML-KEM (1184)
+	PublicKey []byte // X25519 (32) + ML-KEM (Variable)
 }
 
 // ServerHello represents the response handshake message from the server.
@@ -28,36 +33,42 @@ type ServerHello struct {
 	Ciphertext []byte // Ephemeral X25519 (32) + ML-KEM Ciphertext (1088)
 }
 
-// MarshalClientHello serializes a ClientHello message.
-// Format: Type (1) || VirtualIP (4) || PublicKey
-func MarshalClientHello(virtualIP net.IP, pubKey []byte) []byte {
+// MarshalClientHello serializes the ClientHello message.
+func MarshalClientHello(virtualIP net.IP, publicKey []byte, suiteID byte) []byte {
+	// 1 (Type) + 1 (SuiteID) + 4 (IP) + len(Key)
 	ip4 := virtualIP.To4()
 	if ip4 == nil {
 		ip4 = net.IPv4(0, 0, 0, 0).To4()
 	}
 
-	buf := make([]byte, 1+4+len(pubKey))
+	buf := make([]byte, 1+1+4+len(publicKey))
 	buf[0] = MsgTypeClientHello
-	copy(buf[1:], ip4)
-	copy(buf[5:], pubKey)
+	buf[1] = suiteID
+	copy(buf[2:6], ip4)
+	copy(buf[6:], publicKey)
 	return buf
 }
 
-// ParseClientHello parses a ClientHello message.
+// ParseClientHello parses the ClientHello message.
 func ParseClientHello(data []byte) (*ClientHello, error) {
-	if len(data) < 5 {
-		return nil, errors.New("packet too short")
+	if len(data) < 6 { // Min size: Type + SuiteID + IP
+		return nil, errors.New("ClientHello too short")
 	}
+
 	if data[0] != MsgTypeClientHello {
 		return nil, errors.New("invalid message type")
 	}
 
+	suiteID := data[1]
 	virtualIP := net.IP(make([]byte, 4))
-	copy(virtualIP, data[1:5])
+	copy(virtualIP, data[2:6])
+	publicKey := data[6:]
 
 	return &ClientHello{
+		Type:      MsgTypeClientHello,
+		SuiteID:   suiteID,
 		VirtualIP: virtualIP,
-		PublicKey: data[5:],
+		PublicKey: publicKey,
 	}, nil
 }
 
