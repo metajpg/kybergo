@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"errors"
+	"net"
 )
 
 const (
@@ -18,6 +19,7 @@ type PacketHeader struct {
 
 // ClientHello represents the initial handshake message from the client.
 type ClientHello struct {
+	VirtualIP net.IP // 4 bytes for IPv4
 	PublicKey []byte // X25519 (32) + ML-KEM (1184)
 }
 
@@ -27,23 +29,36 @@ type ServerHello struct {
 }
 
 // MarshalClientHello serializes a ClientHello message.
-// Format: Type (1) || PublicKey
-func MarshalClientHello(pubKey []byte) []byte {
-	buf := make([]byte, 1+len(pubKey))
+// Format: Type (1) || VirtualIP (4) || PublicKey
+func MarshalClientHello(virtualIP net.IP, pubKey []byte) []byte {
+	ip4 := virtualIP.To4()
+	if ip4 == nil {
+		ip4 = net.IPv4(0, 0, 0, 0).To4()
+	}
+
+	buf := make([]byte, 1+4+len(pubKey))
 	buf[0] = MsgTypeClientHello
-	copy(buf[1:], pubKey)
+	copy(buf[1:], ip4)
+	copy(buf[5:], pubKey)
 	return buf
 }
 
 // ParseClientHello parses a ClientHello message.
 func ParseClientHello(data []byte) (*ClientHello, error) {
-	if len(data) < 1 {
+	if len(data) < 5 {
 		return nil, errors.New("packet too short")
 	}
 	if data[0] != MsgTypeClientHello {
 		return nil, errors.New("invalid message type")
 	}
-	return &ClientHello{PublicKey: data[1:]}, nil
+
+	virtualIP := net.IP(make([]byte, 4))
+	copy(virtualIP, data[1:5])
+
+	return &ClientHello{
+		VirtualIP: virtualIP,
+		PublicKey: data[5:],
+	}, nil
 }
 
 // MarshalServerHello serializes a ServerHello message.

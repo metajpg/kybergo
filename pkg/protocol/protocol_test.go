@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"net"
 	"testing"
 
 	"github.com/coda/kybergo/pkg/crypto"
@@ -15,7 +16,7 @@ func TestHandshakeFlow(t *testing.T) {
 	}
 
 	// 2. Client creates ClientHello
-	clientHelloBytes := MarshalClientHello(clientKP.PublicKeyBytes())
+	clientHelloBytes := MarshalClientHello(net.IPv4(10, 0, 0, 2), clientKP.PublicKeyBytes())
 
 	// 3. Server parses ClientHello
 	clientHello, err := ParseClientHello(clientHelloBytes)

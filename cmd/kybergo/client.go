@@ -55,7 +55,7 @@ func runClient(cmd *cobra.Command, args []string) {
 	log.Printf("TUN interface %s created with %s", clientTunName, clientTunCIDR)
 
 	// 4. Perform Handshake
-	session, err := handshakeClient(conn)
+	session, err := handshakeClient(conn, clientTunCIDR)
 	if err != nil {
 		log.Fatalf("Handshake failed: %v", err)
 	}
@@ -122,7 +122,13 @@ func runClient(cmd *cobra.Command, args []string) {
 	log.Fatal(<-errChan)
 }
 
-func handshakeClient(conn *net.UDPConn) (*protocol.Session, error) {
+func handshakeClient(conn *net.UDPConn, tunCIDR string) (*protocol.Session, error) {
+	// Parse Virtual IP from CIDR
+	ip, _, err := net.ParseCIDR(tunCIDR)
+	if err != nil {
+		return nil, fmt.Errorf("invalid CIDR: %w", err)
+	}
+
 	// 1. Generate Ephemeral Key Pair
 	kp, err := crypto.GenerateHybridKeyPair()
 	if err != nil {
@@ -130,7 +136,7 @@ func handshakeClient(conn *net.UDPConn) (*protocol.Session, error) {
 	}
 
 	// 2. Send ClientHello
-	clientHello := protocol.MarshalClientHello(kp.PublicKeyBytes())
+	clientHello := protocol.MarshalClientHello(ip, kp.PublicKeyBytes())
 	_, err = conn.Write(clientHello)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send ClientHello: %w", err)

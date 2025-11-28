@@ -33,34 +33,32 @@ func init() {
 
 // SessionManager manages active sessions.
 type SessionManager struct {
-	sessions map[string]*protocol.Session // Key: RemoteAddr.String()
+	sessions map[string]*protocol.Session // Key: VirtualIP (string)
 	mu       sync.RWMutex
-	// Simple routing map: VirtualIP -> RemoteAddr
-	// For this PoC, we assume 1 client or we broadcast to the last seen client?
-	// Let's implement a single client for simplicity first, or map based on IP.
-	// Since we don't parse IP headers yet, we can't route easily from TUN -> UDP.
-	// We will just store the *last* connected session and route everything there for now.
-	activeSession *protocol.Session
 }
 
-func (sm *SessionManager) AddSession(addr net.Addr, session *protocol.Session) {
+func (sm *SessionManager) AddSession(virtualIP net.IP, session *protocol.Session) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	sm.sessions[addr.String()] = session
-	sm.activeSession = session // Set as active for routing
-	log.Printf("New session established with %s", addr.String())
+	sm.sessions[virtualIP.String()] = session
+	log.Printf("New session established for %s from %s", virtualIP.String(), session.RemoteAddr.String())
 }
 
-func (sm *SessionManager) GetSession(addr net.Addr) *protocol.Session {
+func (sm *SessionManager) GetSessionByIP(virtualIP net.IP) *protocol.Session {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
-	return sm.sessions[addr.String()]
+	return sm.sessions[virtualIP.String()]
 }
 
-func (sm *SessionManager) GetActiveSession() *protocol.Session {
+func (sm *SessionManager) GetSessionByAddr(addr net.Addr) *protocol.Session {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
-	return sm.activeSession
+	for _, s := range sm.sessions {
+		if s.RemoteAddr.String() == addr.String() {
+			return s
+		}
+	}
+	return nil
 }
 
 func runServer(cmd *cobra.Command, args []string) {
@@ -113,7 +111,7 @@ func runServer(cmd *cobra.Command, args []string) {
 			case protocol.MsgTypeClientHello:
 				go handleHandshake(conn, raddr, packet, sm)
 			case protocol.MsgTypeData:
-				session := sm.GetSession(raddr)
+				session := sm.GetSessionByAddr(raddr)
 				if session == nil {
 					log.Printf("Received data from unknown session: %s", raddr)
 					continue
@@ -133,7 +131,7 @@ func runServer(cmd *cobra.Command, args []string) {
 		}
 	}()
 
-	// Read from TUN -> Encrypt -> Write to UDP (Active Session)
+	// Read from TUN -> Parse Dest IP -> Encrypt -> Write to UDP (Routed Session)
 	go func() {
 		buf := make([]byte, 2000)
 		for {
@@ -144,9 +142,24 @@ func runServer(cmd *cobra.Command, args []string) {
 			}
 
 			packet := buf[:n]
-			session := sm.GetActiveSession()
+
+			// Parse IPv4 Destination Address
+			// IPv4 Header: Version(4 bits) + IHL(4 bits) ... DestIP starts at byte 16
+			if len(packet) < 20 {
+				continue // Too short for IPv4 header
+			}
+
+			version := packet[0] >> 4
+			if version != 4 {
+				continue // Only IPv4 supported for now
+			}
+
+			destIP := net.IP(packet[16:20])
+
+			session := sm.GetSessionByIP(destIP)
 			if session == nil {
-				// Drop packet if no client connected
+				// No session found for this destination IP
+				// log.Printf("No route for destination: %s", destIP.String())
 				continue
 			}
 
@@ -202,5 +215,5 @@ func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *Sessi
 		return
 	}
 
-	sm.AddSession(raddr, session)
+	sm.AddSession(clientHello.VirtualIP, session)
 }
