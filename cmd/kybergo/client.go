@@ -9,6 +9,7 @@ import (
 	"github.com/coda/kybergo/pkg/protocol"
 	"github.com/coda/kybergo/pkg/tunnel"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 var (
@@ -27,14 +28,23 @@ func init() {
 	clientCmd.Flags().StringVarP(&clientServerAddr, "server", "s", "127.0.0.1:9000", "Server address")
 	clientCmd.Flags().StringVarP(&clientTunName, "tun", "t", "tun0", "TUN interface name")
 	clientCmd.Flags().StringVarP(&clientTunCIDR, "cidr", "c", "10.0.0.2/24", "TUN interface CIDR")
+
+	viper.BindPFlag("client.server", clientCmd.Flags().Lookup("server"))
+	viper.BindPFlag("client.tun", clientCmd.Flags().Lookup("tun"))
+	viper.BindPFlag("client.cidr", clientCmd.Flags().Lookup("cidr"))
+
 	rootCmd.AddCommand(clientCmd)
 }
 
 func runClient(cmd *cobra.Command, args []string) {
-	log.Printf("Starting client connecting to %s...", clientServerAddr)
+	serverAddr := viper.GetString("client.server")
+	tunName := viper.GetString("client.tun")
+	tunCIDR := viper.GetString("client.cidr")
+
+	log.Printf("Starting client connecting to %s...", serverAddr)
 
 	// 1. Resolve Server Address
-	raddr, err := net.ResolveUDPAddr("udp", clientServerAddr)
+	raddr, err := net.ResolveUDPAddr("udp", serverAddr)
 	if err != nil {
 		log.Fatalf("Failed to resolve server address: %v", err)
 	}
@@ -47,15 +57,15 @@ func runClient(cmd *cobra.Command, args []string) {
 	defer conn.Close()
 
 	// 3. Setup TUN Interface
-	tun, err := tunnel.NewTUN(clientTunName, clientTunCIDR)
+	tun, err := tunnel.NewTUN(tunName, tunCIDR)
 	if err != nil {
 		log.Fatalf("Failed to create TUN interface: %v", err)
 	}
 	defer tun.Close()
-	log.Printf("TUN interface %s created with %s", clientTunName, clientTunCIDR)
+	log.Printf("TUN interface %s created with %s", tunName, tunCIDR)
 
 	// 4. Perform Handshake
-	session, err := handshakeClient(conn, clientTunCIDR)
+	session, err := handshakeClient(conn, tunCIDR)
 	if err != nil {
 		log.Fatalf("Handshake failed: %v", err)
 	}

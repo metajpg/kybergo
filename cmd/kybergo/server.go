@@ -10,6 +10,7 @@ import (
 	"github.com/coda/kybergo/pkg/protocol"
 	"github.com/coda/kybergo/pkg/tunnel"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 var (
@@ -28,6 +29,11 @@ func init() {
 	serverCmd.Flags().StringVarP(&serverListenAddr, "listen", "l", "0.0.0.0:9000", "Listen address")
 	serverCmd.Flags().StringVarP(&serverTunName, "tun", "t", "tun1", "TUN interface name")
 	serverCmd.Flags().StringVarP(&serverTunCIDR, "cidr", "c", "10.0.0.1/24", "TUN interface CIDR")
+
+	viper.BindPFlag("server.listen", serverCmd.Flags().Lookup("listen"))
+	viper.BindPFlag("server.tun", serverCmd.Flags().Lookup("tun"))
+	viper.BindPFlag("server.cidr", serverCmd.Flags().Lookup("cidr"))
+
 	rootCmd.AddCommand(serverCmd)
 }
 
@@ -62,18 +68,22 @@ func (sm *SessionManager) GetSessionByAddr(addr net.Addr) *protocol.Session {
 }
 
 func runServer(cmd *cobra.Command, args []string) {
-	log.Printf("Starting server listening on %s...", serverListenAddr)
+	listenAddr := viper.GetString("server.listen")
+	tunName := viper.GetString("server.tun")
+	tunCIDR := viper.GetString("server.cidr")
+
+	log.Printf("Starting server listening on %s...", listenAddr)
 
 	// 1. Setup TUN Interface
-	tun, err := tunnel.NewTUN(serverTunName, serverTunCIDR)
+	tun, err := tunnel.NewTUN(tunName, tunCIDR)
 	if err != nil {
 		log.Fatalf("Failed to create TUN interface: %v", err)
 	}
 	defer tun.Close()
-	log.Printf("TUN interface %s created with %s", serverTunName, serverTunCIDR)
+	log.Printf("TUN interface %s created with %s", tunName, tunCIDR)
 
 	// 2. Listen on UDP
-	laddr, err := net.ResolveUDPAddr("udp", serverListenAddr)
+	laddr, err := net.ResolveUDPAddr("udp", listenAddr)
 	if err != nil {
 		log.Fatalf("Failed to resolve listen address: %v", err)
 	}
