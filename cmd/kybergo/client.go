@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -19,6 +20,7 @@ var (
 	clientTunCIDR    string
 	redirectGateway  bool
 	securityLevel    int
+	clientPSK        string // Added clientPSK
 )
 
 var clientCmd = &cobra.Command{
@@ -33,12 +35,14 @@ func init() {
 	clientCmd.Flags().StringVarP(&clientTunCIDR, "cidr", "c", "10.0.0.2/24", "TUN interface CIDR")
 	clientCmd.Flags().BoolVar(&redirectGateway, "redirect-gateway", false, "Redirect all traffic through the tunnel")
 	clientCmd.Flags().IntVar(&securityLevel, "security-level", 768, "ML-KEM Security Level (768 or 1024)")
+	clientCmd.Flags().StringVar(&clientPSK, "psk", "", "Pre-Shared Key (hex encoded)") // Added PSK flag
 
 	viper.BindPFlag("client.server", clientCmd.Flags().Lookup("server"))
 	viper.BindPFlag("client.tun", clientCmd.Flags().Lookup("tun"))
 	viper.BindPFlag("client.cidr", clientCmd.Flags().Lookup("cidr"))
 	viper.BindPFlag("client.redirect_gateway", clientCmd.Flags().Lookup("redirect-gateway"))
 	viper.BindPFlag("client.security_level", clientCmd.Flags().Lookup("security-level"))
+	viper.BindPFlag("client.psk", clientCmd.Flags().Lookup("psk")) // Bind PSK flag
 
 	rootCmd.AddCommand(clientCmd)
 }
@@ -49,6 +53,19 @@ func runClient(cmd *cobra.Command, args []string) {
 	tunCIDR := viper.GetString("client.cidr")
 	redirect := viper.GetBool("client.redirect_gateway")
 	secLevel := viper.GetInt("client.security_level")
+	pskHex := viper.GetString("client.psk") // Get PSK hex string
+
+	var psk []byte
+	if pskHex != "" {
+		var err error
+		psk, err = hex.DecodeString(pskHex)
+		if err != nil {
+			log.Fatalf("Invalid PSK hex: %v", err)
+		}
+		if len(psk) != 32 {
+			log.Fatalf("PSK must be 32 bytes (64 hex chars)")
+		}
+	}
 
 	log.Printf("Starting client connecting to %s...", serverAddr)
 
@@ -74,7 +91,7 @@ func runClient(cmd *cobra.Command, args []string) {
 	log.Printf("TUN interface %s created with %s", tunName, tunCIDR)
 
 	// 4. Perform Handshake
-	session, err := handshakeClient(conn, tunCIDR, secLevel)
+	session, err := handshakeClient(conn, tunCIDR, secLevel, psk) // Pass psk to handshakeClient
 	if err != nil {
 		log.Fatalf("Handshake failed: %v", err)
 	}
@@ -154,7 +171,7 @@ func runClient(cmd *cobra.Command, args []string) {
 	log.Fatal(<-errChan)
 }
 
-func handshakeClient(conn *net.UDPConn, tunCIDR string, secLevel int) (*protocol.Session, error) {
+func handshakeClient(conn *net.UDPConn, tunCIDR string, secLevel int, psk []byte) (*protocol.Session, error) { // Updated signature
 	// Parse Virtual IP from CIDR
 	ip, _, err := net.ParseCIDR(tunCIDR)
 	if err != nil {
@@ -209,7 +226,7 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string, secLevel int) (*protocol
 	}
 
 	// 6. Derive Session Keys
-	clientKey, serverKey, err := crypto.DeriveKeys(sharedSecret, nil)
+	clientKey, serverKey, err := crypto.DeriveKeys(sharedSecret, psk) // Pass psk to DeriveKeys
 	if err != nil {
 		return nil, fmt.Errorf("key derivation failed: %w", err)
 	}

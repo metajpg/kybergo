@@ -10,12 +10,16 @@ import (
 
 // DeriveKeys derives session keys from the shared secret.
 // It returns a client write key and a server write key (both AES-256).
-func DeriveKeys(sharedSecret []byte, context []byte) (clientKey, serverKey []byte, err error) {
+// salt is optional (can be nil), used for PSK.
+// context is optional (can be nil), used for info.
+func DeriveKeys(sharedSecret []byte, salt []byte) (clientKey, serverKey []byte, err error) {
 	hash := sha256.New
 
 	// HKDF Extract & Expand
-	// Salt is nil (optional), info is the context (e.g., "kybergo-v1")
-	kdf := hkdf.New(hash, sharedSecret, nil, context)
+	// Salt is the PSK (if provided)
+	// Info is fixed context "kybergo-v1"
+	info := []byte("kybergo-v1")
+	kdf := hkdf.New(hash, sharedSecret, salt, info)
 
 	// Generate Client Key (32 bytes)
 	clientKey = make([]byte, KeySize)

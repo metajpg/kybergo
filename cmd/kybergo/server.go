@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"fmt"
 	"log"
 	"net"
@@ -17,6 +18,7 @@ var (
 	serverListenAddr string
 	serverTunName    string
 	serverTunCIDR    string
+	serverPSK        string // Added serverPSK
 )
 
 var serverCmd = &cobra.Command{
@@ -29,10 +31,12 @@ func init() {
 	serverCmd.Flags().StringVarP(&serverListenAddr, "listen", "l", "0.0.0.0:9000", "Listen address")
 	serverCmd.Flags().StringVarP(&serverTunName, "tun", "t", "tun1", "TUN interface name")
 	serverCmd.Flags().StringVarP(&serverTunCIDR, "cidr", "c", "10.0.0.1/24", "TUN interface CIDR")
+	serverCmd.Flags().StringVar(&serverPSK, "psk", "", "Pre-Shared Key (hex encoded)") // Added PSK flag
 
 	viper.BindPFlag("server.listen", serverCmd.Flags().Lookup("listen"))
 	viper.BindPFlag("server.tun", serverCmd.Flags().Lookup("tun"))
 	viper.BindPFlag("server.cidr", serverCmd.Flags().Lookup("cidr"))
+	viper.BindPFlag("server.psk", serverCmd.Flags().Lookup("psk")) // Bind PSK flag
 
 	rootCmd.AddCommand(serverCmd)
 }
@@ -71,6 +75,19 @@ func runServer(cmd *cobra.Command, args []string) {
 	listenAddr := viper.GetString("server.listen")
 	tunName := viper.GetString("server.tun")
 	tunCIDR := viper.GetString("server.cidr")
+	pskHex := viper.GetString("server.psk") // Get PSK hex string
+
+	var psk []byte
+	if pskHex != "" {
+		var err error
+		psk, err = hex.DecodeString(pskHex)
+		if err != nil {
+			log.Fatalf("Invalid PSK hex: %v", err)
+		}
+		if len(psk) != 32 {
+			log.Fatalf("PSK must be 32 bytes (64 hex chars)")
+		}
+	}
 
 	log.Printf("Starting server listening on %s...", listenAddr)
 
@@ -119,7 +136,7 @@ func runServer(cmd *cobra.Command, args []string) {
 
 			switch packet[0] {
 			case protocol.MsgTypeClientHello:
-				go handleHandshake(conn, raddr, packet, sm)
+				go handleHandshake(conn, raddr, packet, sm, psk) // Pass psk to handleHandshake
 			case protocol.MsgTypeData:
 				session := sm.GetSessionByAddr(raddr)
 				if session == nil {
@@ -189,7 +206,7 @@ func runServer(cmd *cobra.Command, args []string) {
 	log.Fatal(<-errChan)
 }
 
-func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *SessionManager) {
+func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *SessionManager, psk []byte) { // Updated signature
 	clientHello, err := protocol.ParseClientHello(packet)
 	if err != nil {
 		log.Printf("Failed to parse ClientHello from %s: %v", raddr, err)
@@ -224,7 +241,7 @@ func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *Sessi
 	}
 
 	// Derive Keys
-	clientKey, serverKey, err := crypto.DeriveKeys(sharedSecret, nil)
+	clientKey, serverKey, err := crypto.DeriveKeys(sharedSecret, psk) // Pass psk to DeriveKeys
 	if err != nil {
 		log.Printf("Key derivation failed for %s: %v", raddr, err)
 		return
