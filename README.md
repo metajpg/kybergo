@@ -4,10 +4,12 @@
 
 ## Features
 
-*   **Hybrid Post-Quantum Security**: Uses `X25519` (Elliptic Curve) + `ML-KEM-768` (Lattice-based PQC) for key exchange. This provides "Harvest Now, Decrypt Later" protection.
-*   **Authenticated Encryption**: Uses `AES-256-GCM` for high-performance encryption and integrity.
-*   **Secure Transport**: Custom UDP-based protocol with 1-RTT handshake.
-*   **Network Interface**: Uses TUN interfaces (`tun0`, `tun1`, etc.) for transparent network layer routing.
+*   **Hybrid Key Exchange**: Combines X25519 (ECDH) with ML-KEM-768/1024 (Post-Quantum KEM).
+*   **Pre-Shared Key (PSK)**: Optional quantum-safe PSK for additional authentication and security.
+*   **Dual Stack Support**: Full IPv4 and IPv6 routing through the tunnel.
+*   **TUN Interface**: Creates a virtual network interface (Layer 3).
+*   **AES-256-GCM**: Authenticated encryption for data packets.
+*   **Cross-Platform**: Runs on Linux and macOS.
 *   **Multi-Client Support**: The server can handle multiple concurrent clients, routing traffic based on Virtual IPs.
 *   **Cross-Platform**: Supports macOS and Linux.
 

@@ -69,8 +69,11 @@ func runClient(cmd *cobra.Command, args []string) {
 		if err != nil {
 			log.Fatalf("Invalid PSK hex: %v", err)
 		}
-		if len(psk) != 32 {
-			log.Fatalf("PSK must be 32 bytes (64 hex chars)")
+		if err != nil {
+			log.Fatalf("Invalid PSK hex: %v", err)
+		}
+		if len(psk) == 0 {
+			log.Fatalf("PSK cannot be empty")
 		}
 	}
 
