@@ -1,0 +1,165 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"net"
+
+	"github.com/coda/kybergo/pkg/crypto"
+	"github.com/coda/kybergo/pkg/protocol"
+	"github.com/coda/kybergo/pkg/tunnel"
+	"github.com/spf13/cobra"
+)
+
+var (
+	clientServerAddr string
+	clientTunName    string
+	clientTunCIDR    string
+)
+
+var clientCmd = &cobra.Command{
+	Use:   "client",
+	Short: "Run in client mode",
+	Run:   runClient,
+}
+
+func init() {
+	clientCmd.Flags().StringVarP(&clientServerAddr, "server", "s", "127.0.0.1:9000", "Server address")
+	clientCmd.Flags().StringVarP(&clientTunName, "tun", "t", "tun0", "TUN interface name")
+	clientCmd.Flags().StringVarP(&clientTunCIDR, "cidr", "c", "10.0.0.2/24", "TUN interface CIDR")
+	rootCmd.AddCommand(clientCmd)
+}
+
+func runClient(cmd *cobra.Command, args []string) {
+	log.Printf("Starting client connecting to %s...", clientServerAddr)
+
+	// 1. Resolve Server Address
+	raddr, err := net.ResolveUDPAddr("udp", clientServerAddr)
+	if err != nil {
+		log.Fatalf("Failed to resolve server address: %v", err)
+	}
+
+	// 2. Connect to Server (UDP)
+	conn, err := net.DialUDP("udp", nil, raddr)
+	if err != nil {
+		log.Fatalf("Failed to dial UDP: %v", err)
+	}
+	defer conn.Close()
+
+	// 3. Setup TUN Interface
+	tun, err := tunnel.NewTUN(clientTunName, clientTunCIDR)
+	if err != nil {
+		log.Fatalf("Failed to create TUN interface: %v", err)
+	}
+	defer tun.Close()
+	log.Printf("TUN interface %s created with %s", clientTunName, clientTunCIDR)
+
+	// 4. Perform Handshake
+	session, err := handshakeClient(conn)
+	if err != nil {
+		log.Fatalf("Handshake failed: %v", err)
+	}
+	log.Println("Handshake successful! Session established.")
+
+	// 5. Start Traffic Loop
+	errChan := make(chan error, 2)
+
+	// Read from TUN -> Encrypt -> Write to UDP
+	go func() {
+		buf := make([]byte, 2000) // MTU + Overhead
+		for {
+			n, err := tun.ReadPacket(buf)
+			if err != nil {
+				errChan <- fmt.Errorf("TUN read error: %w", err)
+				return
+			}
+
+			packet := buf[:n]
+			encrypted, err := session.EncryptPacket(packet)
+			if err != nil {
+				log.Printf("Encryption error: %v", err)
+				continue
+			}
+
+			_, err = conn.Write(encrypted)
+			if err != nil {
+				errChan <- fmt.Errorf("UDP write error: %w", err)
+				return
+			}
+		}
+	}()
+
+	// Read from UDP -> Decrypt -> Write to TUN
+	go func() {
+		buf := make([]byte, 2000)
+		for {
+			n, _, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				errChan <- fmt.Errorf("UDP read error: %w", err)
+				return
+			}
+
+			packet := buf[:n]
+			// Check if it's a data packet
+			if len(packet) > 0 && packet[0] == protocol.MsgTypeData {
+				decrypted, err := session.DecryptPacket(packet)
+				if err != nil {
+					log.Printf("Decryption error: %v", err)
+					continue
+				}
+
+				_, err = tun.WritePacket(decrypted)
+				if err != nil {
+					errChan <- fmt.Errorf("TUN write error: %w", err)
+					return
+				}
+			} else {
+				log.Printf("Received non-data packet: type %d", packet[0])
+			}
+		}
+	}()
+
+	log.Fatal(<-errChan)
+}
+
+func handshakeClient(conn *net.UDPConn) (*protocol.Session, error) {
+	// 1. Generate Ephemeral Key Pair
+	kp, err := crypto.GenerateHybridKeyPair()
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate key pair: %w", err)
+	}
+
+	// 2. Send ClientHello
+	clientHello := protocol.MarshalClientHello(kp.PublicKeyBytes())
+	_, err = conn.Write(clientHello)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send ClientHello: %w", err)
+	}
+
+	// 3. Receive ServerHello
+	buf := make([]byte, 2048)
+	n, _, err := conn.ReadFromUDP(buf)
+	if err != nil {
+		return nil, fmt.Errorf("failed to receive ServerHello: %w", err)
+	}
+
+	serverHello, err := protocol.ParseServerHello(buf[:n])
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse ServerHello: %w", err)
+	}
+
+	// 4. Decapsulate
+	sharedSecret, err := crypto.Decapsulate(kp, serverHello.Ciphertext)
+	if err != nil {
+		return nil, fmt.Errorf("decapsulation failed: %w", err)
+	}
+
+	// 5. Derive Keys
+	clientKey, serverKey, err := crypto.DeriveKeys(sharedSecret, []byte("kybergo-v1"))
+	if err != nil {
+		return nil, fmt.Errorf("key derivation failed: %w", err)
+	}
+
+	// 6. Create Session
+	return protocol.NewSession(conn.RemoteAddr(), clientKey, serverKey, true)
+}

@@ -1,0 +1,51 @@
+package protocol
+
+import (
+	"bytes"
+	"testing"
+
+	"github.com/coda/kybergo/pkg/crypto"
+)
+
+func TestHandshakeFlow(t *testing.T) {
+	// 1. Client generates key pair
+	clientKP, err := crypto.GenerateHybridKeyPair()
+	if err != nil {
+		t.Fatalf("Client failed to generate keys: %v", err)
+	}
+
+	// 2. Client creates ClientHello
+	clientHelloBytes := MarshalClientHello(clientKP.PublicKeyBytes())
+
+	// 3. Server parses ClientHello
+	clientHello, err := ParseClientHello(clientHelloBytes)
+	if err != nil {
+		t.Fatalf("Server failed to parse ClientHello: %v", err)
+	}
+
+	// 4. Server Encapsulates
+	sharedSecretServer, ciphertext, err := crypto.Encapsulate(clientHello.PublicKey)
+	if err != nil {
+		t.Fatalf("Server encapsulation failed: %v", err)
+	}
+
+	// 5. Server creates ServerHello
+	serverHelloBytes := MarshalServerHello(ciphertext)
+
+	// 6. Client parses ServerHello
+	serverHello, err := ParseServerHello(serverHelloBytes)
+	if err != nil {
+		t.Fatalf("Client failed to parse ServerHello: %v", err)
+	}
+
+	// 7. Client Decapsulates
+	sharedSecretClient, err := crypto.Decapsulate(clientKP, serverHello.Ciphertext)
+	if err != nil {
+		t.Fatalf("Client decapsulation failed: %v", err)
+	}
+
+	// 8. Verify Shared Secrets match
+	if !bytes.Equal(sharedSecretServer, sharedSecretClient) {
+		t.Fatal("Shared secrets do not match")
+	}
+}
