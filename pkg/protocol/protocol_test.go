@@ -16,7 +16,7 @@ func TestHandshakeFlow(t *testing.T) {
 	}
 
 	// 2. Client creates ClientHello
-	clientHelloBytes := MarshalClientHello(net.IPv4(10, 0, 0, 2), clientKP.PublicKeyBytes(), SuiteID768)
+	clientHelloBytes := MarshalClientHello(net.IPv4(10, 0, 0, 2), nil, clientKP.PublicKeyBytes(), SuiteID768)
 
 	// 3. Server parses ClientHello
 	clientHello, err := ParseClientHello(clientHelloBytes)

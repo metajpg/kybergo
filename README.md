@@ -27,40 +27,56 @@ go build -o kybergo cmd/kybergo/*.go
 
 Kybergo requires `sudo` privileges to create and manage TUN interfaces.
 
-### Server (Linux/macOS)
-Start the server to listen for incoming connections.
-
+### Server
 ```bash
-sudo ./kybergo server --listen 0.0.0.0:9000 --tun tun1 --cidr 10.0.0.1/24
+sudo ./kybergo server \
+  --listen 0.0.0.0:9000 \
+  --tun tun0 \
+  --cidr 10.0.0.1/24 \
+  --cidr6 fd00::1/64 \
+  --psk <32-byte-hex-key>
 ```
 
-### Client (macOS/Linux)
-Connect a client to the server.
-
+### Client
 ```bash
-# Note: On macOS, use 'utunX' (e.g., utun0). On Linux, use 'tunX'.
-sudo ./kybergo client --server <SERVER_IP>:9000 --tun utun0 --cidr 10.0.0.2/24
+sudo ./kybergo client \
+  --server <SERVER_IP>:9000 \
+  --tun tun0 \
+  --cidr 10.0.0.2/24 \
+  --cidr6 fd00::2/64 \
+  --psk <32-byte-hex-key> \
+  --security-level 1024 \
+  --redirect-gateway
 ```
 
-### Configuration
-You can configure Kybergo via CLI flags, environment variables, or a config file (YAML/JSON).
+### Configuration File
+You can also use a YAML configuration file:
 
-**Example `config.yaml`:**
+**Server (`server.yaml`):**
 ```yaml
 server:
   listen: "0.0.0.0:9000"
   tun: "tun1"
   cidr: "10.0.0.1/24"
+  cidr6: "fd00::1/64"
+  psk: "<YOUR_PSK>"
+```
 
+**Client (`client.yaml`):**
+```yaml
 client:
   server: "1.2.3.4:9000"
-  tun: "tun0"
+  tun: "utun0"
   cidr: "10.0.0.2/24"
+  cidr6: "fd00::2/64"
+  psk: "<YOUR_PSK>"
+  security_level: 1024
+  redirect_gateway: true
 ```
 
 Run with config:
 ```bash
-sudo ./kybergo server --config config.yaml
+sudo ./kybergo client --config client.yaml
 ```
 
 ## Testing Connectivity

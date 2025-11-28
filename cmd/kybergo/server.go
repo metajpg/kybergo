@@ -271,6 +271,11 @@ func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *Sessi
 		return
 	}
 
-	// Store session mapped to the VirtualIP (v4 or v6)
-	sm.AddSession(clientHello.VirtualIP, session)
+	// Store session mapped to the VirtualIPs (v4 and/or v6)
+	if clientHello.IPv4 != nil {
+		sm.AddSession(clientHello.IPv4, session)
+	}
+	if clientHello.IPv6 != nil {
+		sm.AddSession(clientHello.IPv6, session)
+	}
 }

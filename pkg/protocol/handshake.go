@@ -24,8 +24,9 @@ type PacketHeader struct {
 type ClientHello struct {
 	Type      byte
 	SuiteID   byte
-	IPVer     byte   // 4 for IPv4, 6 for IPv6
-	VirtualIP net.IP // 4 or 16 bytes
+	Flags     byte   // Bit 0: HasIPv4, Bit 1: HasIPv6
+	IPv4      net.IP // 4 bytes (optional)
+	IPv6      net.IP // 16 bytes (optional)
 	PublicKey []byte // X25519 (32) + ML-KEM (Variable)
 }
 
@@ -35,31 +36,55 @@ type ServerHello struct {
 }
 
 // MarshalClientHello serializes the ClientHello message.
-// Format: Type (1) | SuiteID (1) | IPVer (1) | IP (4 or 16) | PublicKey (...)
-func MarshalClientHello(virtualIP net.IP, publicKey []byte, suiteID byte) []byte {
-	var ipBytes []byte
-	var ipVer byte
+// Format: Type (1) | SuiteID (1) | Flags (1) | [IPv4 (4)] | [IPv6 (16)] | PublicKey (...)
+func MarshalClientHello(ipv4 net.IP, ipv6 net.IP, publicKey []byte, suiteID byte) []byte {
+	var flags byte
+	var ip4Bytes []byte
+	var ip6Bytes []byte
 
-	if ip4 := virtualIP.To4(); ip4 != nil {
-		ipBytes = ip4
-		ipVer = 4
-	} else {
-		ipBytes = virtualIP.To16()
-		ipVer = 6
+	if ipv4 != nil {
+		ip4Bytes = ipv4.To4()
+		if ip4Bytes != nil {
+			flags |= 0x01
+		}
+	}
+	if ipv6 != nil {
+		ip6Bytes = ipv6.To16()
+		if ip6Bytes != nil {
+			flags |= 0x02
+		}
 	}
 
-	buf := make([]byte, 1+1+1+len(ipBytes)+len(publicKey))
+	size := 1 + 1 + 1 + len(publicKey)
+	if (flags & 0x01) != 0 {
+		size += 4
+	}
+	if (flags & 0x02) != 0 {
+		size += 16
+	}
+
+	buf := make([]byte, size)
 	buf[0] = MsgTypeClientHello
 	buf[1] = suiteID
-	buf[2] = ipVer
-	copy(buf[3:3+len(ipBytes)], ipBytes)
-	copy(buf[3+len(ipBytes):], publicKey)
+	buf[2] = flags
+
+	offset := 3
+	if (flags & 0x01) != 0 {
+		copy(buf[offset:offset+4], ip4Bytes)
+		offset += 4
+	}
+	if (flags & 0x02) != 0 {
+		copy(buf[offset:offset+16], ip6Bytes)
+		offset += 16
+	}
+
+	copy(buf[offset:], publicKey)
 	return buf
 }
 
 // ParseClientHello parses the ClientHello message.
 func ParseClientHello(data []byte) (*ClientHello, error) {
-	if len(data) < 7 { // Min size: Type + SuiteID + IPVer + IP(4)
+	if len(data) < 3 { // Min size: Type + SuiteID + Flags
 		return nil, errors.New("ClientHello too short")
 	}
 
@@ -68,30 +93,38 @@ func ParseClientHello(data []byte) (*ClientHello, error) {
 	}
 
 	suiteID := data[1]
-	ipVer := data[2]
+	flags := data[2]
 
-	var ipLen int
-	if ipVer == 4 {
-		ipLen = 4
-	} else if ipVer == 6 {
-		ipLen = 16
-	} else {
-		return nil, errors.New("invalid IP version")
+	offset := 3
+	var ipv4 net.IP
+	var ipv6 net.IP
+
+	if (flags & 0x01) != 0 {
+		if len(data) < offset+4 {
+			return nil, errors.New("ClientHello too short for IPv4")
+		}
+		ipv4 = net.IP(make([]byte, 4))
+		copy(ipv4, data[offset:offset+4])
+		offset += 4
 	}
 
-	if len(data) < 3+ipLen {
-		return nil, errors.New("ClientHello too short for IP")
+	if (flags & 0x02) != 0 {
+		if len(data) < offset+16 {
+			return nil, errors.New("ClientHello too short for IPv6")
+		}
+		ipv6 = net.IP(make([]byte, 16))
+		copy(ipv6, data[offset:offset+16])
+		offset += 16
 	}
 
-	virtualIP := net.IP(make([]byte, ipLen))
-	copy(virtualIP, data[3:3+ipLen])
-	publicKey := data[3+ipLen:]
+	publicKey := data[offset:]
 
 	return &ClientHello{
 		Type:      MsgTypeClientHello,
 		SuiteID:   suiteID,
-		IPVer:     ipVer,
-		VirtualIP: virtualIP,
+		Flags:     flags,
+		IPv4:      ipv4,
+		IPv6:      ipv6,
 		PublicKey: publicKey,
 	}, nil
 }

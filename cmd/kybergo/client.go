@@ -194,49 +194,24 @@ func runClient(cmd *cobra.Command, args []string) {
 }
 
 func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLevel int, psk []byte) (*protocol.Session, error) {
-	// Parse Virtual IP from CIDR
+	// Parse Virtual IP from CIDR (IPv4)
 	ip, _, err := net.ParseCIDR(tunCIDR)
 	if err != nil {
 		return nil, fmt.Errorf("invalid IPv4 CIDR: %w", err)
 	}
-	virtualIP := ip.To4()
-	if virtualIP == nil {
+	ipv4 := ip.To4()
+	if ipv4 == nil {
 		return nil, errors.New("IPv6 not supported in IPv4 CIDR field")
 	}
 
-	// If IPv6 is provided, use that as the VirtualIP for the handshake?
-	// The current protocol only supports ONE VirtualIP in ClientHello.
-	// We need to decide which one to send.
-	// Ideally we send BOTH, but that requires protocol change.
-	// The current protocol change we made supports sending EITHER v4 or v6.
-	// But the server needs to know both if we want dual stack.
-	//
-	// Workaround: Send IPv6 if available. The server can infer IPv4 or we can assume static mapping.
-	// OR: We update ClientHello to support dual stack properly?
-	//
-	// Let's stick to the plan: "Update ClientHello to handle variable IP lengths".
-	// But if we want Dual Stack, we need to send BOTH IPs or have the server assign them.
-	//
-	// For now, let's send the IPv6 address if configured, otherwise IPv4.
-	// Wait, if we send IPv6, the server might not know our IPv4 address to route IPv4 traffic back to us?
-	// Actually, the server maps Session -> VirtualIP.
-	// If we want dual stack, the server needs to map Session -> {IPv4, IPv6}.
-	//
-	// Let's modify ClientHello to send the IPv6 address if present.
-	// If the user wants dual stack, they should probably use IPv6 as the primary identity?
-	// Or maybe we just send IPv6 in the handshake and the server assumes IPv4 is derived or negotiated separately?
-	//
-	// Let's try sending IPv6 if `tunCIDR6` is set.
-
-	var vip net.IP
+	// Parse IPv6 CIDR if provided
+	var ipv6 net.IP
 	if tunCIDR6 != "" {
 		ip6, _, err := net.ParseCIDR(tunCIDR6)
 		if err != nil {
 			return nil, fmt.Errorf("invalid IPv6 CIDR: %w", err)
 		}
-		vip = ip6
-	} else {
-		vip = virtualIP
+		ipv6 = ip6
 	}
 
 	// Determine SuiteID
@@ -257,7 +232,7 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLeve
 	}
 
 	// 2. Create ClientHello
-	clientHelloBytes := protocol.MarshalClientHello(vip, kp.PublicKeyBytes(), suiteID)
+	clientHelloBytes := protocol.MarshalClientHello(ipv4, ipv6, kp.PublicKeyBytes(), suiteID)
 
 	// 3. Send ClientHello
 	if _, err := conn.Write(clientHelloBytes); err != nil {
