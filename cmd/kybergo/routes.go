@@ -67,7 +67,7 @@ func (rm *RouteManager) Cleanup() {
 
 	// 3. Delete IPv6 default route (if added)
 	// We blindly try to delete it, ignoring errors if it wasn't added.
-	deleteDefaultRouteIPv6(rm.TunName)
+	deleteSpecificDefaultRoutesIPv6(rm.TunName)
 }
 
 func (rm *RouteManager) SetupIPv6() error {
@@ -83,7 +83,7 @@ func (rm *RouteManager) SetupIPv6() error {
 		log.Printf("Warning: IPv6 transport not fully supported for redirect-gateway yet. Assuming IPv4 transport.")
 	}
 
-	return addDefaultRouteIPv6(rm.TunName)
+	return addSpecificDefaultRoutesIPv6(rm.TunName)
 }
 
 // --- OS Specific Helpers ---
@@ -210,21 +210,39 @@ func deleteSpecificDefaultRoutes(tunName string) {
 	}
 }
 
-func addDefaultRouteIPv6(tunName string) error {
+func addSpecificDefaultRoutesIPv6(tunName string) error {
 	if runtime.GOOS == "darwin" {
-		// route add -inet6 default -interface utunX
-		return exec.Command("route", "add", "-inet6", "default", "-interface", tunName).Run()
+		// route add -inet6 ::/1 -interface utunX
+		if err := exec.Command("route", "add", "-inet6", "::/1", "-interface", tunName).Run(); err != nil {
+			return err
+		}
+		// route add -inet6 8000::/1 -interface utunX
+		if err := exec.Command("route", "add", "-inet6", "8000::/1", "-interface", tunName).Run(); err != nil {
+			exec.Command("route", "delete", "-inet6", "::/1").Run()
+			return err
+		}
+		return nil
 	} else if runtime.GOOS == "linux" {
-		// ip -6 route add default dev tunX
-		return exec.Command("ip", "-6", "route", "add", "default", "dev", tunName).Run()
+		// ip -6 route add ::/1 dev tunX
+		if err := exec.Command("ip", "-6", "route", "add", "::/1", "dev", tunName).Run(); err != nil {
+			return err
+		}
+		// ip -6 route add 8000::/1 dev tunX
+		if err := exec.Command("ip", "-6", "route", "add", "8000::/1", "dev", tunName).Run(); err != nil {
+			exec.Command("ip", "-6", "route", "del", "::/1").Run()
+			return err
+		}
+		return nil
 	}
 	return fmt.Errorf("unsupported OS")
 }
 
-func deleteDefaultRouteIPv6(tunName string) {
+func deleteSpecificDefaultRoutesIPv6(tunName string) {
 	if runtime.GOOS == "darwin" {
-		exec.Command("route", "delete", "-inet6", "default").Run()
+		exec.Command("route", "delete", "-inet6", "::/1").Run()
+		exec.Command("route", "delete", "-inet6", "8000::/1").Run()
 	} else if runtime.GOOS == "linux" {
-		exec.Command("ip", "-6", "route", "del", "default").Run()
+		exec.Command("ip", "-6", "route", "del", "::/1").Run()
+		exec.Command("ip", "-6", "route", "del", "8000::/1").Run()
 	}
 }
