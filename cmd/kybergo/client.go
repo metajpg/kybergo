@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/coda/kybergo/pkg/crypto"
 	"github.com/coda/kybergo/pkg/protocol"
@@ -107,9 +110,14 @@ func runClient(cmd *cobra.Command, args []string) {
 		log.Println("Default gateway redirected through tunnel.")
 
 		// Handle interrupt signal to ensure cleanup
-		// Note: In a real app we'd use signal.Notify, but defer works for normal exit.
-		// For SIGINT/SIGTERM, we rely on the user killing it gracefully or the OS cleaning up eventually (though routing changes persist).
-		// Ideally we should trap signals.
+		c := make(chan os.Signal, 1)
+		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+		go func() {
+			<-c
+			log.Println("\nReceived interrupt, cleaning up...")
+			rm.Cleanup()
+			os.Exit(0)
+		}()
 	}
 
 	// 6. Start Traffic Loop
