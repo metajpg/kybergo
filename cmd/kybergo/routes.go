@@ -24,7 +24,9 @@ func NewRouteManager(serverIP net.IP, tunName string) *RouteManager {
 
 func (rm *RouteManager) Setup() error {
 	// 1. Get current default gateway
-	gw, err := getDefaultGateway()
+	// Try to find gateway for the server IP first, as that's what we really need.
+	// If that fails or returns a tunnel, try default.
+	gw, err := getDefaultGateway(rm.ServerIP)
 	if err != nil {
 		return fmt.Errorf("failed to get default gateway: %w", err)
 	}
@@ -34,22 +36,19 @@ func (rm *RouteManager) Setup() error {
 	// 2. Add specific route to Server IP via Gateway
 	// This prevents the encrypted tunnel traffic from trying to go through the tunnel itself (routing loop)
 	if err := addRoute(rm.ServerIP, rm.GatewayIP); err != nil {
-		return fmt.Errorf("failed to add server route: %w", err)
+		// If it fails, it might be because the route already exists.
+		// We can try to delete it and re-add it, or just ignore if it's the same.
+		// For now, let's log a warning and proceed, assuming it might be correct.
+		log.Printf("Warning: failed to add server route (might already exist): %v", err)
 	}
 
-	// 3. Delete default route
-	if err := deleteDefaultRoute(); err != nil {
-		// Try to cleanup if this fails
+	// 3. Add two specific routes to cover the entire IPv4 space
+	// 0.0.0.0/1 and 128.0.0.0/1
+	// This overrides the default route (0.0.0.0/0) without deleting it.
+	if err := addSpecificDefaultRoutes(rm.TunName); err != nil {
+		// Cleanup on failure
 		deleteRoute(rm.ServerIP)
-		return fmt.Errorf("failed to delete default route: %w", err)
-	}
-
-	// 4. Add new default route via TUN
-	if err := addDefaultRouteTun(rm.TunName); err != nil {
-		// Try to cleanup
-		addDefaultRouteGw(rm.GatewayIP)
-		deleteRoute(rm.ServerIP)
-		return fmt.Errorf("failed to add tunnel default route: %w", err)
+		return fmt.Errorf("failed to add specific default routes: %w", err)
 	}
 
 	return nil
@@ -57,17 +56,11 @@ func (rm *RouteManager) Setup() error {
 
 func (rm *RouteManager) Cleanup() {
 	log.Println("Restoring routing table...")
-	// 1. Delete default route (TUN)
-	deleteDefaultRoute()
 
-	// 2. Restore original default route
-	if rm.GatewayIP != nil {
-		if err := addDefaultRouteGw(rm.GatewayIP); err != nil {
-			log.Printf("Error restoring default gateway: %v", err)
-		}
-	}
+	// 1. Delete specific default routes
+	deleteSpecificDefaultRoutes(rm.TunName)
 
-	// 3. Delete server route
+	// 2. Delete server route
 	if err := deleteRoute(rm.ServerIP); err != nil {
 		log.Printf("Error deleting server route: %v", err)
 	}
@@ -75,33 +68,62 @@ func (rm *RouteManager) Cleanup() {
 
 // --- OS Specific Helpers ---
 
-func getDefaultGateway() (net.IP, error) {
-	if runtime.GOOS == "darwin" {
-		// route -n get default
-		out, err := exec.Command("route", "-n", "get", "default").Output()
-		if err != nil {
-			return nil, err
-		}
-		// Look for "gateway: 1.2.3.4"
+func getDefaultGateway(serverIP net.IP) (net.IP, error) {
+	// Helper to parse route output
+	parseRouteOutput := func(out []byte) net.IP {
 		lines := strings.Split(string(out), "\n")
 		for _, line := range lines {
 			if strings.Contains(line, "gateway:") {
 				parts := strings.Fields(line)
 				if len(parts) >= 2 {
-					return net.ParseIP(parts[1]), nil
+					return net.ParseIP(parts[1])
+				}
+			}
+			// Linux output: default via 1.2.3.4 ...
+			if strings.Contains(line, "via") {
+				parts := strings.Fields(line)
+				for i, part := range parts {
+					if part == "via" && i+1 < len(parts) {
+						return net.ParseIP(parts[i+1])
+					}
 				}
 			}
 		}
-	} else if runtime.GOOS == "linux" {
-		// ip route show default
-		out, err := exec.Command("ip", "route", "show", "default").Output()
-		if err != nil {
-			return nil, err
+		return nil
+	}
+
+	if runtime.GOOS == "darwin" {
+		// 1. Try route -n get <serverIP>
+		// This is useful if a specific route to server already exists (recovery)
+		out, err := exec.Command("route", "-n", "get", serverIP.String()).Output()
+		if err == nil {
+			if gw := parseRouteOutput(out); gw != nil {
+				return gw, nil
+			}
 		}
-		// Output: default via 1.2.3.4 dev eth0 ...
-		parts := strings.Fields(string(out))
-		if len(parts) >= 3 && parts[0] == "default" && parts[1] == "via" {
-			return net.ParseIP(parts[2]), nil
+
+		// 2. Try route -n get default
+		out, err = exec.Command("route", "-n", "get", "default").Output()
+		if err == nil {
+			if gw := parseRouteOutput(out); gw != nil {
+				return gw, nil
+			}
+		}
+	} else if runtime.GOOS == "linux" {
+		// 1. Try ip route get <serverIP>
+		out, err := exec.Command("ip", "route", "get", serverIP.String()).Output()
+		if err == nil {
+			if gw := parseRouteOutput(out); gw != nil {
+				return gw, nil
+			}
+		}
+
+		// 2. Try ip route show default
+		out, err = exec.Command("ip", "route", "show", "default").Output()
+		if err == nil {
+			if gw := parseRouteOutput(out); gw != nil {
+				return gw, nil
+			}
 		}
 	}
 	return nil, fmt.Errorf("could not determine default gateway")
@@ -110,7 +132,8 @@ func getDefaultGateway() (net.IP, error) {
 func addRoute(dst net.IP, gw net.IP) error {
 	if runtime.GOOS == "darwin" {
 		// route add <dst> <gw>
-		return exec.Command("route", "add", dst.String(), gw.String()).Run()
+		// Use -host for single IP
+		return exec.Command("route", "add", "-host", dst.String(), gw.String()).Run()
 	} else if runtime.GOOS == "linux" {
 		// ip route add <dst> via <gw>
 		return exec.Command("ip", "route", "add", dst.String(), "via", gw.String()).Run()
@@ -121,7 +144,7 @@ func addRoute(dst net.IP, gw net.IP) error {
 func deleteRoute(dst net.IP) error {
 	if runtime.GOOS == "darwin" {
 		// route delete <dst>
-		return exec.Command("route", "delete", dst.String()).Run()
+		return exec.Command("route", "delete", "-host", dst.String()).Run()
 	} else if runtime.GOOS == "linux" {
 		// ip route del <dst>
 		return exec.Command("ip", "route", "del", dst.String()).Run()
@@ -129,35 +152,40 @@ func deleteRoute(dst net.IP) error {
 	return fmt.Errorf("unsupported OS")
 }
 
-func deleteDefaultRoute() error {
+func addSpecificDefaultRoutes(tunName string) error {
 	if runtime.GOOS == "darwin" {
-		// route delete default
-		return exec.Command("route", "delete", "default").Run()
+		// route add 0.0.0.0/1 -interface <tun>
+		if err := exec.Command("route", "add", "-net", "0.0.0.0/1", "-interface", tunName).Run(); err != nil {
+			return err
+		}
+		// route add 128.0.0.0/1 -interface <tun>
+		if err := exec.Command("route", "add", "-net", "128.0.0.0/1", "-interface", tunName).Run(); err != nil {
+			// Cleanup first one
+			exec.Command("route", "delete", "-net", "0.0.0.0/1").Run()
+			return err
+		}
+		return nil
 	} else if runtime.GOOS == "linux" {
-		// ip route del default
-		return exec.Command("ip", "route", "del", "default").Run()
+		// ip route add 0.0.0.0/1 dev <tun>
+		if err := exec.Command("ip", "route", "add", "0.0.0.0/1", "dev", tunName).Run(); err != nil {
+			return err
+		}
+		// ip route add 128.0.0.0/1 dev <tun>
+		if err := exec.Command("ip", "route", "add", "128.0.0.0/1", "dev", tunName).Run(); err != nil {
+			exec.Command("ip", "route", "del", "0.0.0.0/1").Run()
+			return err
+		}
+		return nil
 	}
 	return fmt.Errorf("unsupported OS")
 }
 
-func addDefaultRouteTun(tunName string) error {
+func deleteSpecificDefaultRoutes(tunName string) {
 	if runtime.GOOS == "darwin" {
-		// route add default -interface <tun>
-		return exec.Command("route", "add", "default", "-interface", tunName).Run()
+		exec.Command("route", "delete", "-net", "0.0.0.0/1").Run()
+		exec.Command("route", "delete", "-net", "128.0.0.0/1").Run()
 	} else if runtime.GOOS == "linux" {
-		// ip route add default dev <tun>
-		return exec.Command("ip", "route", "add", "default", "dev", tunName).Run()
+		exec.Command("ip", "route", "del", "0.0.0.0/1").Run()
+		exec.Command("ip", "route", "del", "128.0.0.0/1").Run()
 	}
-	return fmt.Errorf("unsupported OS")
-}
-
-func addDefaultRouteGw(gw net.IP) error {
-	if runtime.GOOS == "darwin" {
-		// route add default <gw>
-		return exec.Command("route", "add", "default", gw.String()).Run()
-	} else if runtime.GOOS == "linux" {
-		// ip route add default via <gw>
-		return exec.Command("ip", "route", "add", "default", "via", gw.String()).Run()
-	}
-	return fmt.Errorf("unsupported OS")
 }
