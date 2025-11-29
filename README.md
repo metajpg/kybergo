@@ -74,6 +74,7 @@ client:
   psk: "<YOUR_PSK>"
   security_level: 1024
   redirect_gateway: true
+  keepalive: "25s"
 ```
 
 Run with config:
