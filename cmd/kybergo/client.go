@@ -90,6 +90,16 @@ func runClient(cmd *cobra.Command, args []string) {
 	if err != nil {
 		log.Fatalf("Failed to dial UDP: %v", err)
 	}
+
+	// Increase buffer size to 4MB to prevent "no buffer space available" errors
+	const bufferSize = 4 * 1024 * 1024
+	if err := conn.SetReadBuffer(bufferSize); err != nil {
+		log.Printf("Warning: Failed to set UDP read buffer: %v", err)
+	}
+	if err := conn.SetWriteBuffer(bufferSize); err != nil {
+		log.Printf("Warning: Failed to set UDP write buffer: %v", err)
+	}
+
 	defer conn.Close()
 
 	// 3. Setup TUN Interface
