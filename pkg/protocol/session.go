@@ -15,6 +15,7 @@ type Session struct {
 	ReadAEAD   *crypto.AEAD
 	WriteAEAD  *crypto.AEAD
 	CreatedAt  time.Time
+	LastActive time.Time
 	mu         sync.Mutex
 }
 
@@ -44,7 +45,22 @@ func NewSession(remoteAddr net.Addr, clientKey, serverKey []byte, isClient bool)
 		ReadAEAD:   readAEAD,
 		WriteAEAD:  writeAEAD,
 		CreatedAt:  time.Now(),
+		LastActive: time.Now(),
 	}, nil
+}
+
+// UpdateActivity updates the LastActive timestamp.
+func (s *Session) UpdateActivity() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.LastActive = time.Now()
+}
+
+// IsActive checks if the session has been active within the timeout.
+func (s *Session) IsActive(timeout time.Duration) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return time.Since(s.LastActive) < timeout
 }
 
 // EncryptPacket encrypts a payload.
@@ -63,6 +79,25 @@ func (s *Session) EncryptPacket(payload []byte) ([]byte, error) {
 	// Prepend Type
 	packet := make([]byte, 1+len(encrypted))
 	packet[0] = MsgTypeData
+	copy(packet[1:], encrypted)
+
+	return packet, nil
+}
+
+// EncryptKeepalive creates an encrypted keepalive packet.
+func (s *Session) EncryptKeepalive() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Encrypt empty payload
+	encrypted, err := s.WriteAEAD.Encrypt(nil, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	// Prepend Type
+	packet := make([]byte, 1+len(encrypted))
+	packet[0] = MsgTypeKeepalive // Ensure this constant is available or use 0x04
 	copy(packet[1:], encrypted)
 
 	return packet, nil

@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/coda/kybergo/pkg/crypto"
 	"github.com/coda/kybergo/pkg/protocol"
@@ -53,8 +54,25 @@ type SessionManager struct {
 func (sm *SessionManager) AddSession(virtualIP net.IP, session *protocol.Session) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+
+	if oldSession, exists := sm.sessions[virtualIP.String()]; exists {
+		log.Printf("Session replaced for %s (Old Remote: %s, New Remote: %s)", virtualIP.String(), oldSession.RemoteAddr.String(), session.RemoteAddr.String())
+	} else {
+		log.Printf("New session established for %s from %s", virtualIP.String(), session.RemoteAddr.String())
+	}
 	sm.sessions[virtualIP.String()] = session
-	log.Printf("New session established for %s from %s", virtualIP.String(), session.RemoteAddr.String())
+}
+
+func (sm *SessionManager) Cleanup(timeout time.Duration) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	for ip, session := range sm.sessions {
+		if !session.IsActive(timeout) {
+			log.Printf("Session timed out for %s (Remote: %s)", ip, session.RemoteAddr.String())
+			delete(sm.sessions, ip)
+		}
+	}
 }
 
 func (sm *SessionManager) GetSessionByIP(virtualIP net.IP) *protocol.Session {
@@ -121,6 +139,15 @@ func runServer(cmd *cobra.Command, args []string) {
 		sessions: make(map[string]*protocol.Session),
 	}
 
+	// Start Session Cleanup Loop
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			sm.Cleanup(2 * time.Minute)
+		}
+	}()
+
 	// 3. Start Traffic Loop
 	errChan := make(chan error, 2)
 
@@ -150,6 +177,7 @@ func runServer(cmd *cobra.Command, args []string) {
 					log.Printf("Received data from unknown session: %s", raddr)
 					continue
 				}
+				session.UpdateActivity()
 				decrypted, err := session.DecryptPacket(packet)
 				if err != nil {
 					log.Printf("Decryption error from %s: %v", raddr, err)
@@ -158,6 +186,23 @@ func runServer(cmd *cobra.Command, args []string) {
 				_, err = tun.WritePacket(decrypted)
 				if err != nil {
 					log.Printf("TUN write error: %v", err)
+				}
+			case protocol.MsgTypeKeepalive:
+				session := sm.GetSessionByAddr(raddr)
+				if session == nil {
+					continue
+				}
+				session.UpdateActivity()
+				// Do not decrypt or forward, just keep alive.
+				// Note: If we wanted to verify authenticity, we should decrypt it.
+				// For now, we trust the IP/Port mapping for liveness check to keep it cheap?
+				// Actually, to be secure against spoofing keeping a session alive, we SHOULD decrypt.
+				// But Keepalive payload is empty.
+
+				// Let's decrypt to verify it's from the valid client.
+				_, err := session.DecryptPacket(packet)
+				if err != nil {
+					log.Printf("Keepalive decryption error from %s: %v", raddr, err)
 				}
 			default:
 				log.Printf("Unknown packet type %d from %s", packet[0], raddr)

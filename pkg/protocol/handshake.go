@@ -10,6 +10,7 @@ const (
 	MsgTypeClientHello = 0x01
 	MsgTypeServerHello = 0x02
 	MsgTypeData        = 0x03
+	MsgTypeKeepalive   = 0x04
 
 	SuiteID768  = 0x01
 	SuiteID1024 = 0x02

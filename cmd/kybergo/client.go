@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/coda/kybergo/pkg/crypto"
 	"github.com/coda/kybergo/pkg/protocol"
@@ -18,13 +19,14 @@ import (
 )
 
 var (
-	clientServerAddr string
-	clientTunName    string
-	clientTunCIDR    string
-	clientTunCIDR6   string // Added IPv6 CIDR
-	redirectGateway  bool
-	securityLevel    int
-	clientPSK        string
+	clientServerAddr  string
+	clientTunName     string
+	clientTunCIDR     string
+	clientTunCIDR6    string // Added IPv6 CIDR
+	redirectGateway   bool
+	securityLevel     int
+	clientPSK         string
+	keepaliveInterval time.Duration
 )
 
 var clientCmd = &cobra.Command{
@@ -41,6 +43,7 @@ func init() {
 	clientCmd.Flags().BoolVar(&redirectGateway, "redirect-gateway", false, "Redirect all traffic through the tunnel")
 	clientCmd.Flags().IntVar(&securityLevel, "security-level", 768, "ML-KEM Security Level (768 or 1024)")
 	clientCmd.Flags().StringVar(&clientPSK, "psk", "", "Pre-Shared Key (hex encoded)")
+	clientCmd.Flags().DurationVar(&keepaliveInterval, "keepalive", 25*time.Second, "Keepalive interval")
 
 	viper.BindPFlag("client.server", clientCmd.Flags().Lookup("server"))
 	viper.BindPFlag("client.tun", clientCmd.Flags().Lookup("tun"))
@@ -49,6 +52,7 @@ func init() {
 	viper.BindPFlag("client.redirect_gateway", clientCmd.Flags().Lookup("redirect-gateway"))
 	viper.BindPFlag("client.security_level", clientCmd.Flags().Lookup("security-level"))
 	viper.BindPFlag("client.psk", clientCmd.Flags().Lookup("psk"))
+	viper.BindPFlag("client.keepalive", clientCmd.Flags().Lookup("keepalive"))
 
 	rootCmd.AddCommand(clientCmd)
 }
@@ -61,6 +65,7 @@ func runClient(cmd *cobra.Command, args []string) {
 	redirect := viper.GetBool("client.redirect_gateway")
 	secLevel := viper.GetInt("client.security_level")
 	pskHex := viper.GetString("client.psk")
+	keepalive := viper.GetDuration("client.keepalive")
 
 	var psk []byte
 	if pskHex != "" {
@@ -172,6 +177,26 @@ func runClient(cmd *cobra.Command, args []string) {
 			if err != nil {
 				errChan <- fmt.Errorf("UDP write error: %w", err)
 				return
+			}
+		}
+	}()
+
+	// Start Keepalive Sender
+	go func() {
+		ticker := time.NewTicker(keepalive)
+		defer ticker.Stop()
+
+		for range ticker.C {
+			// Create Keepalive Packet
+			packet, err := session.EncryptKeepalive()
+			if err != nil {
+				log.Printf("Failed to encrypt keepalive: %v", err)
+				continue
+			}
+
+			_, err = conn.Write(packet)
+			if err != nil {
+				log.Printf("Failed to send keepalive: %v", err)
 			}
 		}
 	}()
