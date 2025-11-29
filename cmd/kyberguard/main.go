@@ -140,6 +140,7 @@ func supervisor(mStatus *systray.MenuItem) {
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 
+		log.Println("Starting Kybergo client...")
 		notify("Kybergo", "Starting VPN connection...")
 		setConnectedState(mStatus)
 
