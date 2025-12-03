@@ -5,10 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-
-	"github.com/cloudflare/circl/kem"
-	"github.com/cloudflare/circl/kem/mlkem/mlkem1024"
-	"github.com/cloudflare/circl/kem/mlkem/mlkem768"
 )
 
 const (
@@ -20,9 +16,9 @@ const (
 type HybridKeyPair struct {
 	X25519PrivateKey *ecdh.PrivateKey
 	X25519PublicKey  *ecdh.PublicKey
-	MLKEMPrivateKey  kem.PrivateKey
-	MLKEMPublicKey   kem.PublicKey
-	Scheme           kem.Scheme
+	MLKEMPrivateKey  MLKEMPrivateKey
+	MLKEMPublicKey   MLKEMPublicKey
+	Scheme           MLKEMScheme
 }
 
 // GenerateHybridKeyPair generates a new hybrid key pair.
@@ -34,18 +30,18 @@ func GenerateHybridKeyPair(level int) (*HybridKeyPair, error) {
 	}
 
 	// Select Scheme
-	var scheme kem.Scheme
+	var scheme MLKEMScheme
 	switch level {
 	case SecurityLevel768:
-		scheme = mlkem768.Scheme()
+		scheme = MLKEM768{}
 	case SecurityLevel1024:
-		scheme = mlkem1024.Scheme()
+		scheme = MLKEM1024{}
 	default:
 		return nil, fmt.Errorf("unsupported security level: %d", level)
 	}
 
 	// Generate ML-KEM Key Pair
-	mlkemPub, mlkemPriv, err := scheme.GenerateKeyPair()
+	mlkemPriv, mlkemPub, err := scheme.GenerateKeyPair()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate ML-KEM key: %w", err)
 	}
@@ -67,12 +63,12 @@ type HybridSharedSecret []byte
 // The peerPublicKeyBytes should contain X25519 public key (32 bytes) followed by ML-KEM public key.
 func Encapsulate(peerPublicKeyBytes []byte, level int) (HybridSharedSecret, []byte, error) {
 	// Determine Scheme and Key Size
-	var scheme kem.Scheme
+	var scheme MLKEMScheme
 	switch level {
 	case SecurityLevel768:
-		scheme = mlkem768.Scheme()
+		scheme = MLKEM768{}
 	case SecurityLevel1024:
-		scheme = mlkem1024.Scheme()
+		scheme = MLKEM1024{}
 	default:
 		return nil, nil, fmt.Errorf("unsupported security level: %d", level)
 	}
@@ -90,7 +86,7 @@ func Encapsulate(peerPublicKeyBytes []byte, level int) (HybridSharedSecret, []by
 
 	// Parse ML-KEM Public Key
 	mlkemPubBytes := peerPublicKeyBytes[32:]
-	mlkemPub, err := scheme.UnmarshalBinaryPublicKey(mlkemPubBytes)
+	mlkemPub, err := scheme.NewPublicKey(mlkemPubBytes)
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid ML-KEM public key: %w", err)
 	}
@@ -108,7 +104,7 @@ func Encapsulate(peerPublicKeyBytes []byte, level int) (HybridSharedSecret, []by
 	}
 
 	// 3. Perform ML-KEM Encapsulation
-	mlkemCiphertext, mlkemShared, err := scheme.Encapsulate(mlkemPub)
+	mlkemShared, mlkemCiphertext, err := mlkemPub.Encapsulate()
 	if err != nil {
 		return nil, nil, fmt.Errorf("ML-KEM encapsulation failed: %w", err)
 	}
@@ -145,7 +141,7 @@ func Decapsulate(privKey *HybridKeyPair, ciphertext []byte) (HybridSharedSecret,
 
 	// 2. Perform ML-KEM Decapsulation
 	mlkemCiphertext := ciphertext[32:]
-	mlkemShared, err := scheme.Decapsulate(privKey.MLKEMPrivateKey, mlkemCiphertext)
+	mlkemShared, err := privKey.MLKEMPrivateKey.Decapsulate(mlkemCiphertext)
 	if err != nil {
 		return nil, fmt.Errorf("ML-KEM decapsulation failed: %w", err)
 	}
@@ -162,7 +158,7 @@ func (kp *HybridKeyPair) PublicKeyBytes() []byte {
 	var buf []byte
 	buf = append(buf, kp.X25519PublicKey.Bytes()...)
 
-	mlkemPubBytes, _ := kp.MLKEMPublicKey.MarshalBinary()
+	mlkemPubBytes := kp.MLKEMPublicKey.Bytes()
 	buf = append(buf, mlkemPubBytes...)
 
 	return buf

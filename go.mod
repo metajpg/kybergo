@@ -3,7 +3,6 @@ module github.com/coda/kybergo
 go 1.25.4
 
 require (
-	github.com/cloudflare/circl v1.6.1
 	github.com/getlantern/systray v1.2.2
 	github.com/songgao/water v0.0.0-20200317203138-2b4b6d7c09d8
 	github.com/spf13/cobra v1.10.1
