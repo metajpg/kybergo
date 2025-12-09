@@ -1,7 +1,8 @@
 # Binaries
 kybergo
 kybergo-linux
+kyberguard
+
 
 # OS Specific
 .DS_Store
-kyberguard
