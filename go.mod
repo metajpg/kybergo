@@ -7,6 +7,7 @@ require (
 	github.com/songgao/water v0.0.0-20200317203138-2b4b6d7c09d8
 	github.com/spf13/cobra v1.10.1
 	github.com/spf13/viper v1.21.0
+	github.com/trailofbits/go-slh-dsa v0.1.0
 	golang.org/x/crypto v0.45.0
 )
 

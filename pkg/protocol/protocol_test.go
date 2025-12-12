@@ -16,7 +16,7 @@ func TestHandshakeFlow(t *testing.T) {
 	}
 
 	// 2. Client creates ClientHello
-	clientHelloBytes := MarshalClientHello(net.IPv4(10, 0, 0, 2), nil, clientKP.PublicKeyBytes(), SuiteID768)
+	clientHelloBytes := MarshalClientHello(net.IPv4(10, 0, 0, 2), nil, clientKP.PublicKeyBytes(), SuiteID768, false)
 
 	// 3. Server parses ClientHello
 	clientHello, err := ParseClientHello(clientHelloBytes)
@@ -31,10 +31,11 @@ func TestHandshakeFlow(t *testing.T) {
 	}
 
 	// 5. Server creates ServerHello
-	serverHelloBytes := MarshalServerHello(ciphertext)
+	serverHelloBytes := MarshalServerHello(ciphertext, nil)
 
 	// 6. Client parses ServerHello
-	serverHello, err := ParseServerHello(serverHelloBytes)
+	expectedSize := 32 + 1088 // ML-KEM-768
+	serverHello, err := ParseServerHello(serverHelloBytes, expectedSize)
 	if err != nil {
 		t.Fatalf("Client failed to parse ServerHello: %v", err)
 	}

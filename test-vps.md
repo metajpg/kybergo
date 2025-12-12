@@ -60,12 +60,36 @@ client:
   keepalive: "25s" # Prevent session timeouts
 ```
 
-### Run Client
-```bash
 sudo ./kybergo client --config client.yaml
 ```
 
-## 3. Verification
+## 3. PKI Authentication (Optional)
+To use Post-Quantum PKI instead of PSK:
+
+1.  **Generate Keys** (Server & Client):
+    See `walkthrough.md` for detailed key generation steps.
+
+2.  **Server Config (`server.yaml`)**:
+    ```yaml
+    server:
+      auth_mode: "pki"
+      cert: "server.crt"
+      key: "server.key"
+      ca: "ca.pub"
+      # ... other settings
+    ```
+
+3.  **Client Config (`client.yaml`)**:
+    ```yaml
+    client:
+      auth_mode: "pki"
+      cert: "client.crt"
+      key: "client.key"
+      ca: "ca.pub"
+      # ... other settings
+    ```
+
+## 4. Verification
 From the client, ping the server's virtual IP:
 ```bash
 ping 10.0.0.1

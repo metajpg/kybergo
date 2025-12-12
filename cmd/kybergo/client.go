@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coda/kybergo/pkg/crypto"
+	"github.com/coda/kybergo/pkg/pki"
 	"github.com/coda/kybergo/pkg/protocol"
 	"github.com/coda/kybergo/pkg/tunnel"
 	"github.com/spf13/cobra"
@@ -120,7 +122,12 @@ func runClient(cmd *cobra.Command, args []string) {
 	log.Printf("TUN interface %s created with %s (IPv4) and %s (IPv6)", tunName, tunCIDR, tunCIDR6)
 
 	// 4. Perform Handshake
-	session, err := handshakeClient(conn, tunCIDR, tunCIDR6, secLevel, psk) // Pass tunCIDR6
+	authMode := viper.GetString("client.auth_mode")
+	certFile := viper.GetString("client.cert")
+	keyFile := viper.GetString("client.key")
+	caFile := viper.GetString("client.ca")
+
+	session, err := handshakeClient(conn, tunCIDR, tunCIDR6, secLevel, psk, authMode, certFile, keyFile, caFile)
 	if err != nil {
 		log.Fatalf("Handshake failed: %v", err)
 	}
@@ -235,7 +242,53 @@ func runClient(cmd *cobra.Command, args []string) {
 	log.Fatal(<-errChan)
 }
 
-func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLevel int, psk []byte) (*protocol.Session, error) {
+func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLevel int, psk []byte, authMode, certFile, keyFile, caFile string) (*protocol.Session, error) {
+	isPKI := authMode == "pki"
+	// var clientCert *pki.Certificate // Unused
+	var clientKey []byte
+	var caKey []byte
+
+	var certBytes []byte // Store raw cert bytes for sending
+
+	if isPKI {
+		// Load Credentials
+		if certFile == "" || keyFile == "" || caFile == "" {
+			return nil, fmt.Errorf("PKI mode requires --cert, --key, and --ca")
+		}
+
+		// Load Client Cert
+		var err error
+		certBytes, err = os.ReadFile(certFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read cert: %w", err)
+		}
+		// Validate cert format
+		_, err = pki.UnmarshalPEM(certBytes)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse cert: %w", err)
+		}
+
+		// Load Client Key
+		keyBytes, err := os.ReadFile(keyFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read key: %w", err)
+		}
+		clientKey, err = base64.StdEncoding.DecodeString(string(keyBytes)) // Assuming base64 file
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode key: %w", err)
+		}
+
+		// Load CA PubKey
+		caBytes, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read CA file: %w", err)
+		}
+		caKey, err = base64.StdEncoding.DecodeString(string(caBytes))
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode CA key: %w", err)
+		}
+	}
+
 	// Parse Virtual IP from CIDR (IPv4)
 	ip, _, err := net.ParseCIDR(tunCIDR)
 	if err != nil {
@@ -274,7 +327,7 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLeve
 	}
 
 	// 2. Create ClientHello
-	clientHelloBytes := protocol.MarshalClientHello(ipv4, ipv6, kp.PublicKeyBytes(), suiteID)
+	clientHelloBytes := protocol.MarshalClientHello(ipv4, ipv6, kp.PublicKeyBytes(), suiteID, isPKI)
 
 	// 3. Send ClientHello
 	if _, err := conn.Write(clientHelloBytes); err != nil {
@@ -282,13 +335,16 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLeve
 	}
 
 	// 4. Read ServerHello
-	buf := make([]byte, 2048)
+	buf := make([]byte, 4096) // Larger buffer for certs
 	n, _, err := conn.ReadFromUDP(buf)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read ServerHello: %w", err)
 	}
 
-	serverHello, err := protocol.ParseServerHello(buf[:n])
+	// Parse ServerHello
+	scheme := kp.Scheme
+	expectedCTSize := 32 + scheme.CiphertextSize()
+	serverHello, err := protocol.ParseServerHello(buf[:n], expectedCTSize)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse ServerHello: %w", err)
 	}
@@ -300,10 +356,82 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLeve
 	}
 
 	// 6. Derive Session Keys
-	clientKey, serverKey, err := crypto.DeriveKeys(sharedSecret, psk)
+	clientKeyBytes, serverKeyBytes, err := crypto.DeriveKeys(sharedSecret, psk)
 	if err != nil {
 		return nil, fmt.Errorf("key derivation failed: %w", err)
 	}
 
-	return protocol.NewSession(conn.RemoteAddr(), clientKey, serverKey, true)
+	session, err := protocol.NewSession(conn.RemoteAddr(), clientKeyBytes, serverKeyBytes, true)
+	if err != nil {
+		return nil, err
+	}
+
+	// 7. PKI Verification (if enabled)
+	if isPKI {
+		// Decrypt AuthPayload using *ReadAEAD* (Server Encrypted it with ServerWriteKey)
+		// Wait, Session keys are derived. ServerHello AuthPayload is encrypted?
+		// RFC style: AuthPayload is encrypted with handshake keys or session keys.
+		// Since we just derived keys, we can use them.
+		// But Server sent keys/ciphertext AND payload in one go.
+		// If Server encrypted payload with session keys, it implies implicit key confirmation.
+		// Yes, we can try to decrypt.
+
+		if len(serverHello.AuthPayload) == 0 {
+			return nil, errors.New("PKI mode requested but no auth payload from server")
+		}
+
+		// Decrypt Server Certificate
+		// Note: We need a temporary session or use the session we just created?
+		// The sessions ReadAEAD is initialized with serverKeyBytes.
+		plaintext, err := session.ReadAEAD.Decrypt(serverHello.AuthPayload, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decrypt server auth payload: %w", err)
+		}
+
+		// Parse Server Cert
+		serverCert, err := pki.UnmarshalPEM(plaintext)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse server certificate: %w", err)
+		}
+
+		// Verify Server Cert
+		if err := serverCert.Verify(caKey); err != nil {
+			return nil, fmt.Errorf("server certificate verification failed: %w", err)
+		}
+		log.Printf("Verified Server Certificate: %s", serverCert.Subject)
+
+		// 8. Send ClientAuth
+		// Sign our cert (it's already signed by CA, but we need to prove possession of private key?)
+		// Usually ClientAuth contains the Cert + a Signature over the handshake hash.
+		// For simplicity/MVP: Just send the Cert encrypted.
+		// BUT, replay attack?
+		// We should sign the handshake transcript (ClientHello + ServerHello).
+		// Let's sign (ClientHello || ServerHello).
+		// Current `Certificate` struct has a `Signature` field which is CA's sig.
+		// We need to send (Certificate + Signature_of_Handshake).
+		// Let's pack them.
+
+		transcript := append(clientHelloBytes, buf[:n]...) // Approximation
+		sig, err := crypto.Sign(clientKey, transcript)
+		if err != nil {
+			return nil, fmt.Errorf("failed to sign transcript: %w", err)
+		}
+
+		authData := append(certBytes, sig...) // Append Raw Cert PEM + Raw Sig
+		// Only the peer knows length of Cert? PEM is self-delimiting.
+		// Simpler: Send JSON of {CertPEM, Signature}.
+
+		// Encrypt
+		encryptedAuth, err := session.WriteAEAD.Encrypt(authData, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to encrypt client auth: %w", err)
+		}
+
+		clientAuthMsg := protocol.MarshalClientAuth(encryptedAuth)
+		if _, err := conn.Write(clientAuthMsg); err != nil {
+			return nil, fmt.Errorf("failed to send ClientAuth: %w", err)
+		}
+	}
+
+	return session, nil
 }

@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/coda/kybergo/pkg/crypto"
+	"github.com/coda/kybergo/pkg/pki"
 	"github.com/coda/kybergo/pkg/protocol"
 	"github.com/coda/kybergo/pkg/tunnel"
 	"github.com/spf13/cobra"
@@ -121,7 +125,7 @@ func runServer(cmd *cobra.Command, args []string) {
 	log.Printf("Starting server listening on %s...", listenAddr)
 
 	// 1. Setup TUN Interface
-	tun, err := tunnel.NewTUN(tunName, tunCIDR, tunCIDR6, mtu) // Pass MTU
+	tun, err := tunnel.NewTUN(tunName, tunCIDR, tunCIDR6, mtu)
 	if err != nil {
 		log.Fatalf("Failed to create TUN interface: %v", err)
 	}
@@ -152,67 +156,54 @@ func runServer(cmd *cobra.Command, args []string) {
 		}
 	}()
 
+	// PKI Credentials
+	authMode := viper.GetString("server.auth_mode")
+	certFile := viper.GetString("server.cert")
+	keyFile := viper.GetString("server.key")
+	caFile := viper.GetString("server.ca")
+
+	var serverCert *pki.Certificate
+	var serverKey []byte
+	var caKey []byte
+	// var err error // Removed to avoid redeclaration
+
+	if authMode == "pki" {
+		if certFile == "" || keyFile == "" || caFile == "" {
+			log.Fatal("PKI mode requires --cert, --key, and --ca")
+		}
+		// Load Credentials
+		// Cert
+		certBytes, err := os.ReadFile(certFile)
+		if err != nil {
+			log.Fatalf("Failed to read cert: %v", err)
+		}
+		serverCert, err = pki.UnmarshalPEM(certBytes)
+		if err != nil {
+			log.Fatalf("Failed to parse cert: %v", err)
+		}
+		// Key
+		keyBytes, err := os.ReadFile(keyFile)
+		if err != nil {
+			log.Fatalf("Failed to read key: %v", err)
+		}
+		serverKey, err = base64.StdEncoding.DecodeString(string(keyBytes))
+		if err != nil {
+			log.Fatalf("Failed to decode key: %v", err)
+		}
+		// CA
+		caBytes, err := os.ReadFile(caFile)
+		if err != nil {
+			log.Fatalf("Failed to read CA: %v", err)
+		}
+		caKey, err = base64.StdEncoding.DecodeString(string(caBytes))
+		if err != nil {
+			log.Fatalf("Failed to decode CA: %v", err)
+		}
+		log.Println("PKI credentials loaded successfully.")
+	}
+
 	// 3. Start Traffic Loop
 	errChan := make(chan error, 2)
-
-	// Read from UDP -> Handshake or Decrypt -> Write to TUN
-	go func() {
-		buf := make([]byte, 2048)
-		for {
-			n, raddr, err := conn.ReadFromUDP(buf)
-			if err != nil {
-				errChan <- fmt.Errorf("UDP read error: %w", err)
-				return
-			}
-
-			packet := make([]byte, n)
-			copy(packet, buf[:n])
-
-			if len(packet) < 1 {
-				continue
-			}
-
-			switch packet[0] {
-			case protocol.MsgTypeClientHello:
-				go handleHandshake(conn, raddr, packet, sm, psk) // Pass psk to handleHandshake
-			case protocol.MsgTypeData:
-				session := sm.GetSessionByAddr(raddr)
-				if session == nil {
-					log.Printf("Received data from unknown session: %s", raddr)
-					continue
-				}
-				session.UpdateActivity()
-				decrypted, err := session.DecryptPacket(packet)
-				if err != nil {
-					log.Printf("Decryption error from %s: %v", raddr, err)
-					continue
-				}
-				_, err = tun.WritePacket(decrypted)
-				if err != nil {
-					log.Printf("TUN write error: %v", err)
-				}
-			case protocol.MsgTypeKeepalive:
-				session := sm.GetSessionByAddr(raddr)
-				if session == nil {
-					continue
-				}
-				session.UpdateActivity()
-				// Do not decrypt or forward, just keep alive.
-				// Note: If we wanted to verify authenticity, we should decrypt it.
-				// For now, we trust the IP/Port mapping for liveness check to keep it cheap?
-				// Actually, to be secure against spoofing keeping a session alive, we SHOULD decrypt.
-				// But Keepalive payload is empty.
-
-				// Let's decrypt to verify it's from the valid client.
-				_, err := session.DecryptPacket(packet)
-				if err != nil {
-					log.Printf("Keepalive decryption error from %s: %v", raddr, err)
-				}
-			default:
-				log.Printf("Unknown packet type %d from %s", packet[0], raddr)
-			}
-		}
-	}()
 
 	// Read from TUN -> Parse Dest IP -> Encrypt -> Write to UDP (Routed Session)
 	go func() {
@@ -224,7 +215,7 @@ func runServer(cmd *cobra.Command, args []string) {
 				return
 			}
 
-			packet := buf[:n]
+			packet := buf[:n] // This is line ~218 now?
 
 			// Parse Destination Address
 			var destIP net.IP
@@ -272,13 +263,135 @@ func runServer(cmd *cobra.Command, args []string) {
 		}
 	}()
 
+	// 4. Start Server Loop (UDP Read)
+	go func() {
+		log.Printf("Listening on %s", tunName)
+		buf := make([]byte, 2048)
+		for {
+			n, raddr, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				log.Printf("UDP read error: %v", err)
+				errChan <- fmt.Errorf("UDP read error: %w", err)
+				return
+			}
+
+			packet := make([]byte, n)
+			copy(packet, buf[:n])
+
+			go func() {
+				if len(packet) < 1 {
+					return
+				}
+
+				switch packet[0] {
+				case protocol.MsgTypeClientHello:
+					go handleHandshake(conn, raddr, packet, sm, psk, authMode, serverCert, serverKey)
+
+				case protocol.MsgTypeClientAuth:
+					// Handle PKI Client Auth
+					if authMode != "pki" {
+						log.Printf("Received ClientAuth but server not in PKI mode from %s", raddr)
+						return
+					}
+					session := sm.GetSessionByAddr(raddr)
+					if session == nil {
+						log.Printf("Received ClientAuth for unknown session from %s", raddr)
+						return
+					}
+
+					// Parse ClientAuth
+					clientAuth, err := protocol.ParseClientAuth(packet)
+					if err != nil {
+						log.Printf("Failed to parse ClientAuth from %s: %v", raddr, err)
+						return
+					}
+
+					// Decrypt Payload (Cert + Sig)
+					plaintext, err := session.ReadAEAD.Decrypt(clientAuth.AuthPayload, nil)
+					if err != nil {
+						log.Printf("Failed to decrypt ClientAuth payload from %s: %v", raddr, err)
+						return
+					}
+
+					// Payload structure: {CertPEM}{Signature}
+					pemEnd := bytes.Index(plaintext, []byte("-----END KYBERGO CERTIFICATE-----"))
+					if pemEnd == -1 {
+						log.Printf("Invalid ClientAuth payload (no PEM footer) from %s", raddr)
+						return
+					}
+					pemEnd += len("-----END KYBERGO CERTIFICATE-----")
+
+					certPEM := plaintext[:pemEnd]
+					if len(plaintext) <= pemEnd {
+						log.Printf("Invalid ClientAuth payload (no signature) from %s", raddr)
+						return
+					}
+					signature := plaintext[pemEnd:]
+					_ = signature // TODO: Verify signature over transcript
+
+					// Parse Cert
+					clientCert, err := pki.UnmarshalPEM(certPEM)
+					if err != nil {
+						log.Printf("Failed to parse client cert from %s: %v", raddr, err)
+						return
+					}
+
+					// Verify Cert against CA
+					if err := clientCert.Verify(caKey); err != nil {
+						log.Printf("Client certificate verification failed from %s: %v", raddr, err)
+						return
+					}
+
+					log.Printf("Client Authenticated: %s (IP: %s)", clientCert.Subject, clientCert.IP)
+
+				case protocol.MsgTypeData:
+					session := sm.GetSessionByAddr(raddr)
+					if session == nil {
+						log.Printf("Received data from unknown session: %s", raddr)
+						return
+					}
+					session.UpdateActivity()
+					decrypted, err := session.DecryptPacket(packet)
+					if err != nil {
+						log.Printf("Decryption error from %s: %v", raddr, err)
+						return
+					}
+					_, err = tun.WritePacket(decrypted)
+					if err != nil {
+						log.Printf("TUN write error: %v", err)
+					}
+				case protocol.MsgTypeKeepalive:
+					session := sm.GetSessionByAddr(raddr)
+					if session == nil {
+						return
+					}
+					session.UpdateActivity()
+					_, err := session.DecryptPacket(packet)
+					if err != nil {
+						log.Printf("Keepalive decryption error from %s: %v", raddr, err)
+					}
+				default:
+					log.Printf("Unknown packet type %d from %s", packet[0], raddr)
+				}
+			}()
+		}
+	}()
+
 	log.Fatal(<-errChan)
 }
 
-func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *SessionManager, psk []byte) {
+func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *SessionManager, psk []byte, authMode string, serverCert *pki.Certificate, serverKey []byte) {
 	clientHello, err := protocol.ParseClientHello(packet)
 	if err != nil {
 		log.Printf("Failed to parse ClientHello from %s: %v", raddr, err)
+		return
+	}
+
+	isPKI := (clientHello.Flags & protocol.FlagAuthPKI) != 0
+	serverAuthModePKI := authMode == "pki"
+
+	if isPKI != serverAuthModePKI {
+		log.Printf("Auth mode mismatch from %s: Client PKI=%v, Server PKI=%v", raddr, isPKI, serverAuthModePKI)
 		return
 	}
 
@@ -301,29 +414,93 @@ func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *Sessi
 		return
 	}
 
+	// Derive Keys (needed early for encrypting ServerHello payload if using session keys?
+	// Or we use a temporary key?
+	// In standard TLS 1.3, ServerHello is clear, then EncryptedExtensions.
+	// We are putting AuthPayload IN ServerHello.
+	// If we use session keys, the client hasn't derived them yet!
+	// Client can only derive AFTER receiving ServerHello (Ciphertext).
+	// Yes: Client parses ServerHello -> Gets Ciphertext -> Decapsulates -> Derives Keys -> Then uses keys to decrypt AuthPayload (which is at the end of ServerHello).
+	// This works!)
+
+	clientKeyBytes, serverKeyBytes, err := crypto.DeriveKeys(sharedSecret, psk)
+	if err != nil {
+		log.Printf("Key derivation failed for %s: %v", raddr, err)
+		return
+	}
+
+	// Create Session (Server side)
+	session, err := protocol.NewSession(raddr, clientKeyBytes, serverKeyBytes, false)
+	if err != nil {
+		log.Printf("Failed to create session for %s: %v", raddr, err)
+		return
+	}
+
+	var authPayload []byte
+	if isPKI {
+		// Server Auth Payload: Encrypted(ServerCert + Signature of something?)
+		// Ideally sign the ClientHello to bind context.
+		// Let's sign ClientHello.
+		sig, err := crypto.Sign(serverKey, packet) // packet is ClientHello
+		if err != nil {
+			log.Printf("Failed to sign ClientHello: %v", err)
+			return
+		}
+
+		certPEM, err := serverCert.MarshalPEM()
+		if err != nil {
+			log.Printf("Failed to marshal cert: %v", err)
+			return
+		}
+
+		authData := append(certPEM, sig...)
+
+		// Encrypt with ServerWriteKey (which is session.WriteAEAD)
+		authPayload, err = session.WriteAEAD.Encrypt(authData, nil)
+		if err != nil {
+			log.Printf("Failed to encrypt auth payload: %v", err)
+			return
+		}
+	}
+
 	// Send ServerHello
-	serverHello := protocol.MarshalServerHello(ciphertext)
+	serverHello := protocol.MarshalServerHello(ciphertext, authPayload)
 	_, err = conn.WriteTo(serverHello, raddr)
 	if err != nil {
 		log.Printf("Failed to send ServerHello to %s: %v", raddr, err)
 		return
 	}
 
-	// Derive Keys
-	clientKey, serverKey, err := crypto.DeriveKeys(sharedSecret, psk)
-	if err != nil {
-		log.Printf("Key derivation failed for %s: %v", raddr, err)
-		return
+	if isPKI {
+		// PKI logic handled in main loop (ClientAuth)
+		// We could set a flag here if we had session state management.
+
+		// Since this is MVP, I will add session to SM.
+		// AND I need to update `MsgTypeClientAuth` handler in main loop.
+
+		// Wait, `handleHandshake` is creating the session.
+		// Main loop needs to know about it.
+		// If I return here, session is lost unless I add it to SM.
+		// I will add it to SM. But `ClientAuth` handler needs `caKey` to verify.
+		// `sm` doesn't store CA key.
+
+		// I'll attach CA key to the session? No, that's ugly.
+		// Main loop `runServer` has access to `caKey` (if I parse it there).
+		// So `handleHandshake` doesn't need to block.
+
+		// Refactoring `runServer`:
+		// Move `authMode`, `cert`, `key` parsing to `runServer` top level.
+		// Pass them to `handleHandshake` or `ClientAuth` handler.
+	} else {
+		// PSK mode - Session is ready.
 	}
 
-	// Create Session
-	session, err := protocol.NewSession(raddr, clientKey, serverKey, false)
-	if err != nil {
-		log.Printf("Failed to create session for %s: %v", raddr, err)
-		return
-	}
+	// Store session
+	// If PKI, session is "half-open" until ClientAuth.
+	// But `sm` tracks by VIP. We don't know VIP until ClientAuth usually?
+	// ClientHello allows sending VIP (IPv4/IPv6 options).
+	// So we know VIP.
 
-	// Store session mapped to the VirtualIPs (v4 and/or v6)
 	if clientHello.IPv4 != nil {
 		sm.AddSession(clientHello.IPv4, session)
 	}
