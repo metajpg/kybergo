@@ -20,6 +20,7 @@ var (
 	serverTunName    string
 	serverTunCIDR    string
 	serverTunCIDR6   string // Added IPv6 CIDR
+	serverMTU        int    // Added MTU
 	serverPSK        string
 )
 
@@ -34,12 +35,14 @@ func init() {
 	serverCmd.Flags().StringVarP(&serverTunName, "tun", "t", "tun1", "TUN interface name")
 	serverCmd.Flags().StringVarP(&serverTunCIDR, "cidr", "c", "10.0.0.1/24", "TUN interface CIDR (IPv4)")
 	serverCmd.Flags().StringVar(&serverTunCIDR6, "cidr6", "", "TUN interface CIDR (IPv6) e.g. fd00::1/64") // Added IPv6 flag
+	serverCmd.Flags().IntVar(&serverMTU, "mtu", 1350, "TUN interface MTU")                                 // Added MTU flag
 	serverCmd.Flags().StringVar(&serverPSK, "psk", "", "Pre-Shared Key (hex encoded)")
 
 	viper.BindPFlag("server.listen", serverCmd.Flags().Lookup("listen"))
 	viper.BindPFlag("server.tun", serverCmd.Flags().Lookup("tun"))
 	viper.BindPFlag("server.cidr", serverCmd.Flags().Lookup("cidr"))
 	viper.BindPFlag("server.cidr6", serverCmd.Flags().Lookup("cidr6")) // Bind IPv6 flag
+	viper.BindPFlag("server.mtu", serverCmd.Flags().Lookup("mtu"))     // Bind MTU flag
 	viper.BindPFlag("server.psk", serverCmd.Flags().Lookup("psk"))
 
 	rootCmd.AddCommand(serverCmd)
@@ -97,6 +100,7 @@ func runServer(cmd *cobra.Command, args []string) {
 	tunName := viper.GetString("server.tun")
 	tunCIDR := viper.GetString("server.cidr")
 	tunCIDR6 := viper.GetString("server.cidr6") // Get IPv6 CIDR
+	mtu := viper.GetInt("server.mtu")           // Get MTU
 	pskHex := viper.GetString("server.psk")
 
 	var psk []byte
@@ -117,7 +121,7 @@ func runServer(cmd *cobra.Command, args []string) {
 	log.Printf("Starting server listening on %s...", listenAddr)
 
 	// 1. Setup TUN Interface
-	tun, err := tunnel.NewTUN(tunName, tunCIDR, tunCIDR6) // Pass IPv6 CIDR
+	tun, err := tunnel.NewTUN(tunName, tunCIDR, tunCIDR6, mtu) // Pass MTU
 	if err != nil {
 		log.Fatalf("Failed to create TUN interface: %v", err)
 	}

@@ -23,6 +23,7 @@ var (
 	clientTunName     string
 	clientTunCIDR     string
 	clientTunCIDR6    string // Added IPv6 CIDR
+	clientMTU         int    // Added MTU
 	redirectGateway   bool
 	securityLevel     int
 	clientPSK         string
@@ -40,6 +41,7 @@ func init() {
 	clientCmd.Flags().StringVarP(&clientTunName, "tun", "t", "tun0", "TUN interface name")
 	clientCmd.Flags().StringVarP(&clientTunCIDR, "cidr", "c", "10.0.0.2/24", "TUN interface CIDR (IPv4)")
 	clientCmd.Flags().StringVar(&clientTunCIDR6, "cidr6", "", "TUN interface CIDR (IPv6) e.g. fd00::2/64") // Added IPv6 flag
+	clientCmd.Flags().IntVar(&clientMTU, "mtu", 1350, "TUN interface MTU")                                 // Added MTU flag
 	clientCmd.Flags().BoolVar(&redirectGateway, "redirect-gateway", false, "Redirect all traffic through the tunnel")
 	clientCmd.Flags().IntVar(&securityLevel, "security-level", 768, "ML-KEM Security Level (768 or 1024)")
 	clientCmd.Flags().StringVar(&clientPSK, "psk", "", "Pre-Shared Key (hex encoded)")
@@ -49,6 +51,7 @@ func init() {
 	viper.BindPFlag("client.tun", clientCmd.Flags().Lookup("tun"))
 	viper.BindPFlag("client.cidr", clientCmd.Flags().Lookup("cidr"))
 	viper.BindPFlag("client.cidr6", clientCmd.Flags().Lookup("cidr6")) // Bind IPv6 flag
+	viper.BindPFlag("client.mtu", clientCmd.Flags().Lookup("mtu"))     // Bind MTU flag
 	viper.BindPFlag("client.redirect_gateway", clientCmd.Flags().Lookup("redirect-gateway"))
 	viper.BindPFlag("client.security_level", clientCmd.Flags().Lookup("security-level"))
 	viper.BindPFlag("client.psk", clientCmd.Flags().Lookup("psk"))
@@ -62,6 +65,7 @@ func runClient(cmd *cobra.Command, args []string) {
 	tunName := viper.GetString("client.tun")
 	tunCIDR := viper.GetString("client.cidr")
 	tunCIDR6 := viper.GetString("client.cidr6") // Get IPv6 CIDR
+	mtu := viper.GetInt("client.mtu")           // Get MTU
 	redirect := viper.GetBool("client.redirect_gateway")
 	secLevel := viper.GetInt("client.security_level")
 	pskHex := viper.GetString("client.psk")
@@ -108,7 +112,7 @@ func runClient(cmd *cobra.Command, args []string) {
 	defer conn.Close()
 
 	// 3. Setup TUN Interface
-	tun, err := tunnel.NewTUN(tunName, tunCIDR, tunCIDR6) // Pass IPv6 CIDR
+	tun, err := tunnel.NewTUN(tunName, tunCIDR, tunCIDR6, mtu) // Pass MTU
 	if err != nil {
 		log.Fatalf("Failed to create TUN interface: %v", err)
 	}

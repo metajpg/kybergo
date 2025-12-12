@@ -18,7 +18,7 @@ type Interface struct {
 
 // NewTUN creates a new TUN interface with the given name and IP address/CIDR.
 // cidr is IPv4, cidr6 is IPv6 (optional).
-func NewTUN(name string, cidr string, cidr6 string) (*Interface, error) {
+func NewTUN(name string, cidr string, cidr6 string, mtu int) (*Interface, error) {
 	config := water.Config{
 		DeviceType: water.TUN,
 	}
@@ -34,7 +34,7 @@ func NewTUN(name string, cidr string, cidr6 string) (*Interface, error) {
 		Name: ifce.Name(),
 	}
 
-	if err := tun.configure(cidr, cidr6); err != nil {
+	if err := tun.configure(cidr, cidr6, mtu); err != nil {
 		ifce.Close()
 		return nil, err
 	}
@@ -58,7 +58,7 @@ func (t *Interface) Close() error {
 }
 
 // configure sets the IP address and brings the interface up.
-func (t *Interface) configure(cidr string, cidr6 string) error {
+func (t *Interface) configure(cidr string, cidr6 string, mtu int) error {
 	// 1. Configure IPv4
 	ip, ipNet, err := net.ParseCIDR(cidr)
 	if err != nil {
@@ -75,6 +75,12 @@ func (t *Interface) configure(cidr string, cidr6 string) error {
 		cmd := exec.Command("ifconfig", t.Name, ip.String(), ip.String(), "up")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("failed to configure IPv4 on macOS: %v, output: %s", err, out)
+		}
+
+		// Set MTU
+		cmdMTU := exec.Command("ifconfig", t.Name, "mtu", fmt.Sprintf("%d", mtu))
+		if out, err := cmdMTU.CombinedOutput(); err != nil {
+			return fmt.Errorf("failed to set MTU on macOS: %v, output: %s", err, out)
 		}
 
 		// Add route for the network
@@ -120,6 +126,12 @@ func (t *Interface) configure(cidr string, cidr6 string) error {
 			if out, err := cmdAddr6.CombinedOutput(); err != nil {
 				return fmt.Errorf("failed to add IPv6 on Linux: %v, output: %s", err, out)
 			}
+		}
+
+		// Set MTU
+		cmdMTU := exec.Command("ip", "link", "set", "dev", t.Name, "mtu", fmt.Sprintf("%d", mtu))
+		if out, err := cmdMTU.CombinedOutput(); err != nil {
+			return fmt.Errorf("failed to set MTU on Linux: %v, output: %s", err, out)
 		}
 
 		cmdLink := exec.Command("ip", "link", "set", "dev", t.Name, "up")
