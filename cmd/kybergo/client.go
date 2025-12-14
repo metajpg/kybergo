@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -427,7 +428,25 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLeve
 
 		// Parse Server Cert
 		log.Println("Verifying Server Certificate...")
-		serverCert, err := pki.UnmarshalPEM(plaintext)
+		// Parse Server Cert
+		log.Println("Verifying Server Certificate...")
+
+		// Split Cert (PEM) and Signature
+		pemEnd := bytes.Index(plaintext, []byte("-----END KYBERGO CERTIFICATE-----"))
+		if pemEnd == -1 {
+			return nil, errors.New("invalid server auth payload: no PEM footer found")
+		}
+		pemEnd += len("-----END KYBERGO CERTIFICATE-----")
+
+		if len(plaintext) <= pemEnd {
+			return nil, errors.New("invalid server auth payload: missing signature")
+		}
+
+		certPEM := plaintext[:pemEnd]
+		signature := plaintext[pemEnd:]
+		_ = signature // TODO: Verify signature over ClientHello transcript
+
+		serverCert, err := pki.UnmarshalPEM(certPEM)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse server certificate: %w", err)
 		}
