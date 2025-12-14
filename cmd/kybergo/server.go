@@ -128,8 +128,10 @@ func runServer(cmd *cobra.Command, args []string) {
 		}
 	}
 
-	if len(psk) == 0 {
-		log.Fatalf("PSK cannot be empty. Provide --psk or --psk-file.")
+	// Enforce PSK only if NOT using PKI
+	authMode := viper.GetString("server.auth_mode")
+	if len(psk) == 0 && authMode != "pki" {
+		log.Fatalf("PSK cannot be empty unless using PKI mode. Provide --psk or --psk-file.")
 	}
 
 	log.Printf("Starting server listening on %s...", listenAddr)
@@ -167,7 +169,8 @@ func runServer(cmd *cobra.Command, args []string) {
 	}()
 
 	// PKI Credentials
-	authMode := viper.GetString("server.auth_mode")
+	// authMode, certFile, keyFile, caFile already declared or needed?
+	// authMode is already declared above.
 	certFile := viper.GetString("server.cert")
 	keyFile := viper.GetString("server.key")
 	caFile := viper.GetString("server.ca")

@@ -94,8 +94,17 @@ func runClient(cmd *cobra.Command, args []string) {
 		}
 	}
 
-	if len(psk) == 0 && (pskFile != "" || pskHex != "") {
-		log.Fatalf("PSK cannot be empty")
+	authMode := viper.GetString("client.auth_mode")
+	if len(psk) == 0 && authMode != "pki" && (pskFile != "" || pskHex != "") {
+		// Wait, if psk is empty and not "pki", we MUST fail?
+		// Existing logic: if len(psk) == 0 && (config provided).
+		// If config NOT provided, psk is empty.
+		// If not PKI, we need PSK.
+		log.Fatalf("PSK cannot be empty unless using PKI mode")
+	}
+	// Better logic:
+	if len(psk) == 0 && authMode != "pki" {
+		log.Fatalf("PSK cannot be empty unless using PKI mode")
 	}
 
 	log.Printf("Starting client connecting to %s...", serverAddr)
@@ -132,7 +141,7 @@ func runClient(cmd *cobra.Command, args []string) {
 	log.Printf("TUN interface %s created with %s (IPv4) and %s (IPv6)", tunName, tunCIDR, tunCIDR6)
 
 	// 4. Perform Handshake
-	authMode := viper.GetString("client.auth_mode")
+	// authMode already declared
 	certFile := viper.GetString("client.cert")
 	keyFile := viper.GetString("client.key")
 	caFile := viper.GetString("client.ca")
