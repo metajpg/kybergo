@@ -71,21 +71,31 @@ func runClient(cmd *cobra.Command, args []string) {
 	redirect := viper.GetBool("client.redirect_gateway")
 	secLevel := viper.GetInt("client.security_level")
 	pskHex := viper.GetString("client.psk")
+	pskFile := viper.GetString("client.psk_file") // Get PSK file path
 	keepalive := viper.GetDuration("client.keepalive")
 
+	// Load PSK
 	var psk []byte
-	if pskHex != "" {
+	if pskFile != "" {
+		var err error
+		pskFile, err = expandPath(pskFile)
+		if err != nil {
+			log.Fatalf("Failed to expand PSK path: %v", err)
+		}
+		psk, err = os.ReadFile(pskFile)
+		if err != nil {
+			log.Fatalf("Failed to read PSK from file: %v", err)
+		}
+	} else if pskHex != "" {
 		var err error
 		psk, err = hex.DecodeString(pskHex)
 		if err != nil {
 			log.Fatalf("Invalid PSK hex: %v", err)
 		}
-		if err != nil {
-			log.Fatalf("Invalid PSK hex: %v", err)
-		}
-		if len(psk) == 0 {
-			log.Fatalf("PSK cannot be empty")
-		}
+	}
+
+	if len(psk) == 0 && (pskFile != "" || pskHex != "") {
+		log.Fatalf("PSK cannot be empty")
 	}
 
 	log.Printf("Starting client connecting to %s...", serverAddr)
