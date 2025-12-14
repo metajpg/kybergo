@@ -82,6 +82,33 @@ Run with config:
 sudo ./kybergo client --config client.yaml
 ```
 
+## PKI Authentication (Post-Quantum)
+
+Kybergo supports Post-Quantum PKI authentication using **SLH-DSA-SHAKE-128s** (NIST Level 1).
+
+### 1. Generate Keys
+Follow the instructions in [walkthrough.md](walkthrough.md) to generate CA, server, and client certificates.
+
+### 2. Configure Server (`server.yaml`)
+```yaml
+server:
+  auth_mode: "pki"
+  cert: "server.crt"
+  key: "server.key"
+  ca: "ca.pub"
+  # ... other settings
+```
+
+### 3. Configure Client (`client.yaml`)
+```yaml
+client:
+  auth_mode: "pki"
+  cert: "client.crt"
+  key: "client.key"
+  ca: "ca.pub"
+  # ... other settings
+```
+
 ## Testing Connectivity
 To test the tunnel between a local machine and a VPS:
 

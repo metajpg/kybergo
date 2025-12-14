@@ -256,8 +256,22 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLeve
 			return nil, fmt.Errorf("PKI mode requires --cert, --key, and --ca")
 		}
 
-		// Load Client Cert
+		// Expand paths
 		var err error
+		certFile, err = expandPath(certFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to expand cert path: %w", err)
+		}
+		keyFile, err = expandPath(keyFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to expand key path: %w", err)
+		}
+		caFile, err = expandPath(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to expand ca path: %w", err)
+		}
+
+		// Load Client Cert
 		certBytes, err = os.ReadFile(certFile)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read cert: %w", err)
@@ -321,6 +335,7 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLeve
 	}
 
 	// 1. Generate Key Pair
+	log.Println("Generating ephemeral key pair...")
 	kp, err := crypto.GenerateHybridKeyPair(secLevel)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate keys: %w", err)
@@ -330,11 +345,13 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLeve
 	clientHelloBytes := protocol.MarshalClientHello(ipv4, ipv6, kp.PublicKeyBytes(), suiteID, isPKI)
 
 	// 3. Send ClientHello
+	log.Println("Sending ClientHello...")
 	if _, err := conn.Write(clientHelloBytes); err != nil {
 		return nil, fmt.Errorf("failed to send ClientHello: %w", err)
 	}
 
 	// 4. Read ServerHello
+	log.Println("Waiting for ServerHello...")
 	buf := make([]byte, 4096) // Larger buffer for certs
 	n, _, err := conn.ReadFromUDP(buf)
 	if err != nil {
@@ -348,6 +365,7 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLeve
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse ServerHello: %w", err)
 	}
+	log.Println("Received ServerHello. Decapsulating...")
 
 	// 5. Decapsulate
 	sharedSecret, err := crypto.Decapsulate(kp, serverHello.Ciphertext)
@@ -389,6 +407,7 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLeve
 		}
 
 		// Parse Server Cert
+		log.Println("Verifying Server Certificate...")
 		serverCert, err := pki.UnmarshalPEM(plaintext)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse server certificate: %w", err)
@@ -428,6 +447,7 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLeve
 		}
 
 		clientAuthMsg := protocol.MarshalClientAuth(encryptedAuth)
+		log.Println("Sending ClientAuth...")
 		if _, err := conn.Write(clientAuthMsg); err != nil {
 			return nil, fmt.Errorf("failed to send ClientAuth: %w", err)
 		}

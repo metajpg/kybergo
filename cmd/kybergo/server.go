@@ -172,6 +172,21 @@ func runServer(cmd *cobra.Command, args []string) {
 			log.Fatal("PKI mode requires --cert, --key, and --ca")
 		}
 		// Load Credentials
+		// Expand paths
+		var err error
+		certFile, err = expandPath(certFile)
+		if err != nil {
+			log.Fatalf("Failed to expand cert path: %v", err)
+		}
+		keyFile, err = expandPath(keyFile)
+		if err != nil {
+			log.Fatalf("Failed to expand key path: %v", err)
+		}
+		caFile, err = expandPath(caFile)
+		if err != nil {
+			log.Fatalf("Failed to expand ca path: %v", err)
+		}
+
 		// Cert
 		certBytes, err := os.ReadFile(certFile)
 		if err != nil {
@@ -285,6 +300,7 @@ func runServer(cmd *cobra.Command, args []string) {
 
 				switch packet[0] {
 				case protocol.MsgTypeClientHello:
+					log.Printf("Received ClientHello from %s", raddr)
 					go handleHandshake(conn, raddr, packet, sm, psk, authMode, serverCert, serverKey)
 
 				case protocol.MsgTypeClientAuth:
@@ -415,14 +431,7 @@ func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *Sessi
 	}
 
 	// Derive Keys (needed early for encrypting ServerHello payload if using session keys?
-	// Or we use a temporary key?
-	// In standard TLS 1.3, ServerHello is clear, then EncryptedExtensions.
-	// We are putting AuthPayload IN ServerHello.
-	// If we use session keys, the client hasn't derived them yet!
-	// Client can only derive AFTER receiving ServerHello (Ciphertext).
-	// Yes: Client parses ServerHello -> Gets Ciphertext -> Decapsulates -> Derives Keys -> Then uses keys to decrypt AuthPayload (which is at the end of ServerHello).
-	// This works!)
-
+	log.Printf("Deriving session keys for %s...", raddr)
 	clientKeyBytes, serverKeyBytes, err := crypto.DeriveKeys(sharedSecret, psk)
 	if err != nil {
 		log.Printf("Key derivation failed for %s: %v", raddr, err)
@@ -465,6 +474,7 @@ func handleHandshake(conn *net.UDPConn, raddr net.Addr, packet []byte, sm *Sessi
 
 	// Send ServerHello
 	serverHello := protocol.MarshalServerHello(ciphertext, authPayload)
+	log.Printf("Sending ServerHello to %s (Payload Size: %d bytes)...", raddr, len(serverHello))
 	_, err = conn.WriteTo(serverHello, raddr)
 	if err != nil {
 		log.Printf("Failed to send ServerHello to %s: %v", raddr, err)

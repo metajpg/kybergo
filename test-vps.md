@@ -60,6 +60,7 @@ client:
   keepalive: "25s" # Prevent session timeouts
 ```
 
+```bash
 sudo ./kybergo client --config client.yaml
 ```
 
