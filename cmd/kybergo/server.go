@@ -291,7 +291,7 @@ func runServer(cmd *cobra.Command, args []string) {
 	// 4. Start Server Loop (UDP Read)
 	go func() {
 		log.Printf("Listening on %s", tunName)
-		buf := make([]byte, 2048)
+		buf := make([]byte, 65535) // Max UDP size
 		for {
 			n, raddr, err := conn.ReadFromUDP(buf)
 			if err != nil {

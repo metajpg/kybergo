@@ -362,7 +362,7 @@ func handshakeClient(conn *net.UDPConn, tunCIDR string, tunCIDR6 string, secLeve
 
 	// 4. Read ServerHello
 	log.Println("Waiting for ServerHello...")
-	buf := make([]byte, 4096) // Larger buffer for certs
+	buf := make([]byte, 65535) // Max UDP size for PQ KEMs + Certs
 	n, _, err := conn.ReadFromUDP(buf)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read ServerHello: %w", err)
