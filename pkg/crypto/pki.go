@@ -7,11 +7,11 @@ import (
 	slhdsa "github.com/trailofbits/go-slh-dsa/slh_dsa"
 )
 
-// GenerateSigningKey generates a new SLH-DSA-SHAKE-128s key pair.
+// GenerateSigningKey generates a new SLH-DSA-SHAKE-256s key pair.
 // Returns private key and public key as bytes.
 func GenerateSigningKey() ([]byte, []byte, error) {
-	// FIPS 205 SLH-DSA-SHAKE-128s
-	params := slhdsa.SlhDsaShake_128s()
+	// FIPS 205 SLH-DSA-SHAKE-256s
+	params := slhdsa.SlhDsaShake_256s()
 	priv, pub, err := slhdsa.SLHKeygen(params)
 	if err != nil {
 		return nil, nil, err
@@ -25,7 +25,7 @@ func GenerateSigningKey() ([]byte, []byte, error) {
 
 // Sign signs the message using the private key bytes.
 func Sign(privKeyBytes []byte, message []byte) ([]byte, error) {
-	params := slhdsa.SlhDsaShake_128s()
+	params := slhdsa.SlhDsaShake_256s()
 	privKey, err := slhdsa.LoadSecretKey(params, privKeyBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load private key: %w", err)
@@ -45,7 +45,7 @@ func Sign(privKeyBytes []byte, message []byte) ([]byte, error) {
 
 // Verify verifies the signature against the message and public key bytes.
 func Verify(pubKeyBytes, message, signature []byte) bool {
-	params := slhdsa.SlhDsaShake_128s()
+	params := slhdsa.SlhDsaShake_256s()
 	pubKey, err := slhdsa.LoadPublicKey(params, pubKeyBytes)
 	if err != nil {
 		return false
@@ -64,7 +64,7 @@ func Verify(pubKeyBytes, message, signature []byte) bool {
 
 // GetPublicKey derives the public key bytes from the private key bytes.
 func GetPublicKey(privKeyBytes []byte) ([]byte, error) {
-	params := slhdsa.SlhDsaShake_128s()
+	params := slhdsa.SlhDsaShake_256s()
 	privKey, err := slhdsa.LoadSecretKey(params, privKeyBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load private key: %w", err)

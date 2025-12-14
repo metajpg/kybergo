@@ -6,3 +6,8 @@ kyberguard
 
 # OS Specific
 .DS_Store
+
+# PKI Secrets
+*.key
+*.crt
+*.pub
